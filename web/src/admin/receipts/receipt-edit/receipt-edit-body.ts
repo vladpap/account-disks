@@ -99,29 +99,25 @@ export function initialReceiptEditDraft(card: ReceiptCardDetail): ReceiptEditDra
  * @returns The JSON body of PATCH /api/receipts/:id.
  */
 export function buildReceiptEditBody(card: ReceiptCardDetail, draft: ReceiptEditDraft): ReceiptEditBody {
-  const isOwnMedia = card.kind === 'own_media';
-  const body: ReceiptEditBody = {};
+  // The own-media shape guard (docs/data-model.md): intakeDate and
+  // naming stay empty for «свои носители», so neither field travels.
+  const intakeFields =
+    card.kind === 'own_media'
+      ? {}
+      : {
+          naming: draft.naming,
+          ...(draft.intakeDate !== '' && { intakeDate: draft.intakeDate }),
+        };
 
-  if (draft.mediaTypeId !== '') {
-    body.mediaTypeId = Number(draft.mediaTypeId);
-  }
-  // The quantity field cannot be emptied (no clear affordance), so it
-  // always travels; the client schema mirror guards its range.
-  body.quantity = draft.quantity;
-  if (draft.projectId !== '') {
-    body.projectId = Number(draft.projectId);
-  }
-  if (!isOwnMedia) {
-    body.naming = draft.naming;
-    if (draft.intakeDate !== '') {
-      body.intakeDate = draft.intakeDate;
-    }
-  }
-  body.intakeNote = draft.intakeNote;
-  if (draft.handoverDate !== '') {
-    body.handoverDate = draft.handoverDate;
-  }
-  body.handoverNote = draft.handoverNote;
-
-  return body;
+  return {
+    ...(draft.mediaTypeId !== '' && { mediaTypeId: Number(draft.mediaTypeId) }),
+    // The quantity field cannot be emptied (no clear affordance), so it
+    // always travels; the client schema mirror guards its range.
+    quantity: draft.quantity,
+    ...(draft.projectId !== '' && { projectId: Number(draft.projectId) }),
+    ...intakeFields,
+    intakeNote: draft.intakeNote,
+    ...(draft.handoverDate !== '' && { handoverDate: draft.handoverDate }),
+    handoverNote: draft.handoverNote,
+  };
 }
