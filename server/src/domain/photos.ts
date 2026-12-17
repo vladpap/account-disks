@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 /**
@@ -94,4 +94,35 @@ export function savePhotoFile(storageRoot: string, relativePath: string, bytes: 
  */
 export function removePhotoFile(storageRoot: string, relativePath: string): void {
   rmSync(path.join(storageRoot, relativePath), { force: true });
+}
+
+/** Reports whether an fs error means "no such file or directory". */
+function isNoSuchFileError(error: unknown): boolean {
+  return error instanceof Error && (error as { code?: unknown }).code === 'ENOENT';
+}
+
+/**
+ * Reads the bytes of a photo file stored under the relative path — the
+ * read counterpart of savePhotoFile (issue #70, photo serving).
+ *
+ * The serving route treats "no file on disk" as a normal outcome (it
+ * answers 404 "photo_not_found"), so the absence is reported as null
+ * rather than a thrown exception; every other fs failure is re-thrown and
+ * the unified error handler answers 500.
+ *
+ * @param storageRoot Absolute directory the `photos/` tree lives under.
+ * @param relativePath The `photos/<year-month>/<uuid>.<ext>` path to read.
+ * @returns The file bytes, or null when no file exists under the path.
+ * @throws The underlying fs error when the read fails for a reason other
+ *   than the file being absent (permissions, I/O error).
+ */
+export function readPhotoFile(storageRoot: string, relativePath: string): Buffer | null {
+  try {
+    return readFileSync(path.join(storageRoot, relativePath));
+  } catch (error) {
+    if (isNoSuchFileError(error)) {
+      return null;
+    }
+    throw error;
+  }
 }
