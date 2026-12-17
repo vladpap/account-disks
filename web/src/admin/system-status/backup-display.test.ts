@@ -12,10 +12,11 @@ import { backupMarkView, NO_BACKUPS_DISPLAY_TEXT } from './backup-display.js';
  * and the honest «бэкапов не было». Corrupt content never reaches the
  * screen as text; the null state covers it.
  *
- * The date convention follows the journal screen (#53): the UTC
- * instant is re-zoned to Europe/Moscow and shown as
- * 'DD.MM.YYYY HH:MM' through formatChangeLogTimestamp — one formatter
- * for every instant the admin screens show.
+ * The date convention follows the admin screens' single instant
+ * formatter (format/instant-display.ts): the UTC instant is re-zoned
+ * to Europe/Moscow and shown as 'DD.MM.YYYY HH:MM' through
+ * formatInstantForAdminDisplay — one formatter for every instant the
+ * admin screens show.
  */
 
 describe('backupMarkView', () => {

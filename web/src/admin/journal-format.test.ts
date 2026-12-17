@@ -4,7 +4,6 @@ import {
   buildChangeLogEntryView,
   formatChangeLogAction,
   formatChangeLogField,
-  formatChangeLogTimestamp,
   type ChangeLogReferenceNames,
 } from './journal-format.js';
 
@@ -13,10 +12,13 @@ import {
  * glossary: «журнал изменений»): the global journal screen and the card
  * screen's history (ticket #50) render the same entry shape through the
  * reusable renderer, and this module is where every display decision
- * lives — the UTC instant shown in the product's business zone, the
- * Russian action and field labels (GLOSSARY.md terminology: «Именование»,
- * «Заметка поступления», «Заметка отдачи», never «лог»/«аудит»), and the
- * «было → стало» line of an edit with the справочник names joined in.
+ * lives — the Russian action and field labels (GLOSSARY.md terminology:
+ * «Именование», «Заметка поступления», «Заметка отдачи», never
+ * «лог»/«аудит»), and the «было → стало» line of an edit with the
+ * справочник names joined in. The entry's UTC instant rides through
+ * formatInstantForAdminDisplay (format/instant-display.ts), the admin
+ * screens' single instant formatter, which pins its own display
+ * contract in its own tests.
  *
  * The expected strings below are literals written from the spec and the
  * glossary, not recomputed from the implementation: a test run in any
@@ -57,23 +59,6 @@ const REFERENCE_NAMES: ChangeLogReferenceNames = {
     [8, 'Проект Б'],
   ]),
 };
-
-describe('formatChangeLogTimestamp', () => {
-  it('shows the UTC instant in the Europe/Moscow business zone', () => {
-    // Moscow is UTC+3 all year (no DST since 2014): 00:45 UTC is 03:45 MSK.
-    expect(formatChangeLogTimestamp('2026-12-18T00:45:00.000Z')).toBe('18.12.2026 03:45');
-  });
-
-  it('rolls the calendar day at Moscow midnight, not at UTC midnight', () => {
-    // 21:00 UTC on the 17th is already 00:00 on the 18th in Moscow.
-    expect(formatChangeLogTimestamp('2026-12-17T21:00:00.000Z')).toBe('18.12.2026 00:00');
-  });
-
-  it('rejects a value that is not a UTC ISO 8601 instant', () => {
-    expect(() => formatChangeLogTimestamp('not-a-timestamp')).toThrow(RangeError);
-    expect(() => formatChangeLogTimestamp('')).toThrow(RangeError);
-  });
-});
 
 describe('formatChangeLogAction', () => {
   it('labels every journal action with GLOSSARY terminology', () => {

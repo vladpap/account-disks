@@ -7,12 +7,11 @@
  * (journal-entry.tsx); this module is where every display decision of
  * those rows lives, so the wording stays a pure, unit-tested seam:
  *
- * - the UTC instant is shown in the product's business zone
+ * - the UTC instant is shown through formatInstantForAdminDisplay
+ *   (format/instant-display.ts), the admin screens' single instant
+ *   formatter: the instant is re-zoned to the product's business zone
  *   (Europe/Moscow — the same zone the server stamps business dates
- *   in, docs/data-model.md). Unlike business dates, a journal
- *   timestamp is an instant, not a calendar date, so re-zoning it for
- *   display is the honest presentation: the administrator reads the
- *   moment in their own clock;
+ *   in, docs/data-model.md) at minute precision;
  * - the action and field labels use GLOSSARY.md terminology verbatim
  *   («Именование», «Заметка поступления», «Заметка отдачи»; «Отдача»,
  *   never «продажа»; never «лог»/«аудит»);
@@ -28,13 +27,7 @@
  */
 
 import type { ChangeLogAction, ChangeLogEntry } from '../api/types.js';
-
-/**
- * The time zone the journal timestamps display in: the product's
- * business zone (Europe/Moscow year-round, no DST), the zone the
- * server stamps business dates in.
- */
-const JOURNAL_DISPLAY_TIME_ZONE = 'Europe/Moscow';
+import { formatInstantForAdminDisplay } from '../format/instant-display.js';
 
 /** The stand-in for a field value that is null (a field was emptied). */
 const EMPTY_FIELD_DISPLAY = '—';
@@ -71,52 +64,6 @@ const EDITABLE_FIELD_LABELS: Record<string, string> = {
   intakeNote: 'Заметка поступления',
   handoverNote: 'Заметка отдачи',
 };
-
-/**
- * Formats one journal timestamp for display.
- *
- * The stored value is a UTC ISO 8601 instant; the display is its
- * 'DD.MM.YYYY HH:MM' form in the Europe/Moscow business zone (minute
- * precision — the journal is a history, and same-minute entries keep
- * their order from the server).
- *
- * @param timestamp The UTC ISO 8601 timestamp from the server.
- * @returns The display string, e.g. '18.12.2026 03:45'.
- * @throws RangeError When the value is not a parseable date — a server
- *   contract breach.
- */
-export function formatChangeLogTimestamp(timestamp: string): string {
-  const instant = new Date(timestamp);
-  if (Number.isNaN(instant.getTime())) {
-    throw new RangeError(`Not a UTC ISO 8601 timestamp: ${timestamp}`);
-  }
-  const parts = new Intl.DateTimeFormat('ru-RU', {
-    timeZone: JOURNAL_DISPLAY_TIME_ZONE,
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(instant);
-  const partByType = new Map(parts.map((part) => [part.type, part.value]));
-  const day = partByType.get('day');
-  const month = partByType.get('month');
-  const year = partByType.get('year');
-  const hour = partByType.get('hour');
-  const minute = partByType.get('minute');
-  if (
-    day === undefined ||
-    month === undefined ||
-    year === undefined ||
-    hour === undefined ||
-    minute === undefined
-  ) {
-    // Unreachable with a fixed locale and options; typed total anyway.
-    throw new Error(`Intl produced no display parts for the timestamp ${timestamp}`);
-  }
-  return `${day}.${month}.${year} ${hour}:${minute}`;
-}
 
 /**
  * Returns the Russian label of one journal action.
@@ -233,7 +180,7 @@ export function buildChangeLogEntryView(
 
   return {
     actionLine,
-    metaLine: `автор: ${entry.authorName} · ${formatChangeLogTimestamp(entry.timestamp)}`,
+    metaLine: `автор: ${entry.authorName} · ${formatInstantForAdminDisplay(entry.timestamp)}`,
     changeLine:
       entry.action === 'edited'
         ? `Было: ${displayValueOf(editedField(entry), entry.oldValue, referenceNames)} → ` +

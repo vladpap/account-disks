@@ -1,4 +1,4 @@
-import { formatChangeLogTimestamp } from '../journal-format.js';
+import { formatInstantForAdminDisplay } from '../../format/instant-display.js';
 
 /**
  * The «backup от <дата>» block mapping (ticket #68, spec #20, story
@@ -11,13 +11,14 @@ import { formatChangeLogTimestamp } from '../journal-format.js';
  * было» state, never an error), so this mapping has exactly two
  * states: a valid UTC ISO 8601 mark, and null.
  *
- * The date convention reuses the journal screen's formatter (#53):
- * the UTC instant is re-zoned to the product's business zone
- * (Europe/Moscow) and shown as 'DD.MM.YYYY HH:MM'. The backup mark is
- * an instant like every other timestamp the admin screens show, so
- * one formatter keeps every instant reading the same way; GLOSSARY.md
- * has no backup term of its own, and the ticket's wording «backup от
- * <дата>» / «бэкапов не было» is used verbatim.
+ * The date convention rides the admin screens' single instant formatter
+ * (format/instant-display.ts, formatInstantForAdminDisplay): the UTC
+ * instant is re-zoned to the product's business zone (Europe/Moscow)
+ * and shown as 'DD.MM.YYYY HH:MM'. The backup mark is an instant like
+ * every other timestamp the admin screens show, so one formatter keeps
+ * every instant reading the same way; GLOSSARY.md has no backup term
+ * of its own, and the ticket's wording «backup от <дата>» / «бэкапов
+ * не было» is used verbatim.
  */
 
 /** The honest no-backup line (the ticket's own wording); not an error. */
@@ -49,7 +50,7 @@ export interface BackupMarkView {
  * @throws RangeError When the mark is not a parseable UTC instant —
  *   a server contract breach (the server reader validates the format,
  *   so the API cannot produce one; the same stance as
- *   formatChangeLogTimestamp).
+ *   formatInstantForAdminDisplay).
  */
 export function backupMarkView(lastBackupAt: string | null): BackupMarkView {
   if (lastBackupAt === null) {
@@ -57,6 +58,6 @@ export function backupMarkView(lastBackupAt: string | null): BackupMarkView {
   }
   return {
     hasBackup: true,
-    displayText: `backup от ${formatChangeLogTimestamp(lastBackupAt)}`,
+    displayText: `backup от ${formatInstantForAdminDisplay(lastBackupAt)}`,
   };
 }
