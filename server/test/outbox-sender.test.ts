@@ -13,10 +13,13 @@
  * The end-to-end HTTP path (action → notification) is ticket #38; here the
  * rows are seeded directly so each test pins one sender behaviour.
  */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Writable } from 'node:stream';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
+import { openDatabase } from '../src/db/client.js';
 import type { AppDatabase } from '../src/db/client.js';
 import {
   mediaTypes,
@@ -25,16 +28,20 @@ import {
   type OutboxEvent,
   type ReceiptKind,
 } from '../src/db/schema.js';
+import { savePhotoFile } from '../src/domain/photos.js';
 import type { Clock } from '../src/telegram/clock.js';
+import { createOutboxSender, startOutboxSenderWorker, type OutboxSender } from '../src/telegram/outbox-sender.js';
 import { createAppLogger } from '../src/logging/logger.js';
 import {
   FIXTURE_TIMESTAMP,
+  MINIMAL_JPEG_BYTES,
   buildIntakeForm,
   seededDiskTypeId,
   seedFixtureUser,
   seedProject,
 } from './support/fixtures.js';
-import { withHarness, type TestHarness } from './support/harness.js';
+import { createFakeTelegramClient } from './support/fake-telegram-client.js';
+import { withHarness } from './support/harness.js';
 
 /** A fixed instant so sent_at never depends on real time (issue #33). */
 const FIXED_CLOCK_INSTANT = new Date('2026-12-17T12:00:00.000Z');
@@ -424,5 +431,177 @@ describe('outbox sender (issue #36)', () => {
       },
       { clock: FIXED_CLOCK, logger },
     );
+  });
+
+  it('truncates a caption that would exceed the 1024-character Bot API limit', async () => {
+    await withHarness(
+      async (harness) => {
+        seedFixtureUser(harness.database);
+        // Event strings are short by construction, so the only way to push
+        // a caption past the limit is an absurdly long project name; the
+        // sender still owns the guard (issue #18, decision #9).
+        const longProjectName = 'Д'.repeat(1100);
+        const projectId = seedProject(harness.database, longProjectName);
+        const dvdTypeId = mediaTypeIdByName(harness.database, 'DVD');
+        const { outboxId } = insertPendingOutboxRow(harness.database, {
+          event: 'own_media_handed_over',
+          projectId,
+          mediaTypeId: dvdTypeId,
+          photoPath: null,
+        });
+
+        await harness.app.outboxSender.runCycle();
+
+        expect(harness.telegramClient.sentTextMessages).toHaveLength(1);
+        // The delivered caption is clamped to exactly the Bot API limit.
+        expect(harness.telegramClient.sentTextMessages[0]!.length).toBe(1024);
+        expect(readOutboxRow(harness.database, outboxId).status).toBe('sent');
+      },
+      { clock: FIXED_CLOCK },
+    );
+  });
+
+  it('re-sends pending rows after a restart, driven by database state not memory', async () => {
+    // Two "processes" share one database file and photo directory; the
+    // second opens the file afresh with a brand-new sender and a brand-new
+    // fake client, proving the worker reads delivery state from the DB
+    // (issue #18, decision #9: guaranteed delivery via the outbox, not
+    // process memory).
+    const temporaryDirectory = mkdtempSync(path.join(tmpdir(), 'account-disks-restart-'));
+    const databasePath = path.join(temporaryDirectory, 'test.db');
+    const photoStorageDirectory = path.join(temporaryDirectory, 'photo-storage');
+    const silentLogger = createAppLogger({ level: 'silent' });
+    let outboxId = 0;
+
+    try {
+      // Process 1: a pending row whose send fails stays pending.
+      {
+        const opened = openDatabase(databasePath);
+        seedFixtureUser(opened.database);
+        const projectId = seedProject(opened.database, SENDER_TEST_PROJECT_NAME);
+        const diskTypeId = seededDiskTypeId(opened.database);
+        outboxId = insertPendingOutboxRow(opened.database, {
+          event: 'intake',
+          projectId,
+          mediaTypeId: diskTypeId,
+          photoPath: 'photos/2026-12/restart.jpg',
+        }).outboxId;
+        // The photo lives on disk, so it survives the restart too.
+        savePhotoFile(photoStorageDirectory, 'photos/2026-12/restart.jpg', MINIMAL_JPEG_BYTES);
+
+        const firstClient = createFakeTelegramClient();
+        firstClient.failNextSend(new Error('process crashed before the send landed'));
+        const firstSender = createOutboxSender({
+          database: opened.database,
+          telegramClient: firstClient,
+          photoStorageDirectory,
+          clock: FIXED_CLOCK,
+          logger: silentLogger,
+        });
+        const firstSummary = await firstSender.runCycle();
+
+        expect(firstSummary.failedCount).toBe(1);
+        expect(firstClient.sentPhotoMessages).toEqual([]);
+        expect(readOutboxRow(opened.database, outboxId).status).toBe('pending');
+        opened.close();
+      }
+
+      // Process 2 (after restart): the same pending row is re-sent.
+      {
+        const opened = openDatabase(databasePath);
+        const secondClient = createFakeTelegramClient();
+        const secondSender = createOutboxSender({
+          database: opened.database,
+          telegramClient: secondClient,
+          photoStorageDirectory,
+          clock: FIXED_CLOCK,
+          logger: silentLogger,
+        });
+        const secondSummary = await secondSender.runCycle();
+
+        expect(secondSummary.sentCount).toBe(1);
+        expect(secondClient.sentPhotoMessages).toHaveLength(1);
+        expect(secondClient.sentPhotoMessages[0]!.photoPath).toBe(
+          path.join(photoStorageDirectory, 'photos/2026-12/restart.jpg'),
+        );
+        const sentRow = readOutboxRow(opened.database, outboxId);
+        expect(sentRow.status).toBe('sent');
+        expect(sentRow.telegramMessageId).toBe(FIRST_FAKE_MESSAGE_ID);
+        expect(sentRow.sentAt).toBe(FIXED_CLOCK_ISO);
+        opened.close();
+      }
+    } finally {
+      rmSync(temporaryDirectory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('outbox sender worker loop (issue #36)', () => {
+  /** A sender stub that records how many drain cycles ran. */
+  function createCountingSender(onCycle: (callNumber: number) => Promise<void>): {
+    sender: OutboxSender;
+    cycleCount: () => number;
+  } {
+    let cycles = 0;
+    return {
+      sender: {
+        async runCycle() {
+          cycles += 1;
+          await onCycle(cycles);
+          return { examinedCount: 0, sentCount: 0, failedCount: 0 };
+        },
+      },
+      cycleCount: () => cycles,
+    };
+  }
+
+  it('drains once at startup, then on every interval, until stopped', async () => {
+    vi.useFakeTimers();
+    try {
+      const { sender, cycleCount } = createCountingSender(async () => {});
+      const silentLogger = createAppLogger({ level: 'silent' });
+      const worker = startOutboxSenderWorker(sender, { intervalMs: 1000, logger: silentLogger });
+
+      // The first drain runs immediately so pre-restart pending rows go out
+      // without waiting for the first interval (restart safety).
+      await vi.advanceTimersByTimeAsync(0);
+      expect(cycleCount()).toBe(1);
+
+      // Each interval runs the next drain.
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(cycleCount()).toBe(2);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(cycleCount()).toBe(3);
+
+      // Stopping halts the loop for good.
+      await worker.stop();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(cycleCount()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps draining after a cycle throws, logging the failure', async () => {
+    vi.useFakeTimers();
+    try {
+      const { sender, cycleCount } = createCountingSender(async (callNumber) => {
+        if (callNumber === 1) {
+          throw new Error('database unavailable');
+        }
+      });
+      const { logger, stream } = createCapturingLogger();
+      const worker = startOutboxSenderWorker(sender, { intervalMs: 1000, logger });
+
+      await vi.advanceTimersByTimeAsync(0); // first cycle throws
+      await vi.advanceTimersByTimeAsync(1000); // second cycle succeeds
+
+      // The loop survived the failed cycle and kept going.
+      expect(cycleCount()).toBe(2);
+      expect(stream.allText()).toContain('Outbox drain cycle failed');
+      await worker.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
