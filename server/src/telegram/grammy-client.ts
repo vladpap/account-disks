@@ -93,6 +93,18 @@ export function createGrammyTelegramClient(options: GrammyTelegramClientOptions)
         throw toTelegramClientError(error);
       }
     },
+
+    async sendTextMessage(caption: string): Promise<SentTelegramMessage> {
+      try {
+        // Photo-less events («свои носители» without a photo, issue #25)
+        // still need their one message per event (decision #5), so the
+        // caption travels alone through the Bot API sendMessage call.
+        const sentMessage = await bot.api.sendMessage(options.groupChatId, caption);
+        return { messageId: sentMessage.message_id };
+      } catch (error) {
+        throw toTelegramClientError(error);
+      }
+    },
   };
 }
 

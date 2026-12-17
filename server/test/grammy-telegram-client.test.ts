@@ -106,7 +106,7 @@ describe('createGrammyTelegramClient (issue #33)', () => {
     rmSync(photoDirectory, { recursive: true, force: true });
   });
 
-  it('builds a sender-only client exposing exactly the two Telegram operations', () => {
+  it('builds a sender-only client exposing exactly the three Telegram operations', () => {
     // Constructing the client must not throw and must not need the network;
     // polling is never started (decision #5).
     const client = createGrammyTelegramClient({
@@ -115,6 +115,9 @@ describe('createGrammyTelegramClient (issue #33)', () => {
     });
     expect(typeof client.isUserInGroupChat).toBe('function');
     expect(typeof client.sendPhotoMessage).toBe('function');
+    // The caption-only operation the outbox sender needs for photo-less
+    // events (issue #36): own media may arrive without a photo.
+    expect(typeof client.sendTextMessage).toBe('function');
   });
 
   it('sends a photo message with caption to the configured group chat', async () => {
@@ -136,6 +139,25 @@ describe('createGrammyTelegramClient (issue #33)', () => {
     expect(calls[0]!.bodyText).toContain(caption);
     expect(calls[0]!.bodyText).toContain('name="photo"');
     expect(calls[0]!.bodyText).toContain('photo.jpg');
+  });
+
+  it('sends a caption-only text message to the configured group chat', async () => {
+    // Own-media events may carry no photo (issue #25), yet decision #5
+    // still requires exactly one message per event; the sender delivers
+    // those with this caption-only operation (issue #36).
+    const caption = 'Отданы свои носители · DVD проект «Fixture Project»';
+    const { client, calls } = createClientWithFakeFetch(() =>
+      telegramResponse({ ok: true, result: { message_id: 4712 } }),
+    );
+
+    const sent = await client.sendTextMessage(caption);
+
+    expect(sent).toEqual({ messageId: 4712 });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe(`https://api.telegram.org/bot${FAKE_BOT_TOKEN}/sendMessage`);
+    // Without a file the Bot API call travels as JSON, not multipart.
+    const sentBody = JSON.parse(calls[0]!.bodyText) as Record<string, unknown>;
+    expect(sentBody).toEqual({ chat_id: GROUP_CHAT_ID, text: caption });
   });
 
   it.each([
@@ -171,6 +193,11 @@ describe('createGrammyTelegramClient (issue #33)', () => {
     const sendError = await captureError(sendClient.client.sendPhotoMessage({ photoPath, caption: 'x' }));
     expect(sendError).toBeInstanceOf(TelegramRateLimitedError);
     expect((sendError as TelegramRateLimitedError).retryAfterSeconds).toBe(7);
+
+    const textClient = createClientWithFakeFetch(() => telegramResponse(rateLimitedBody));
+    const textError = await captureError(textClient.client.sendTextMessage('x'));
+    expect(textError).toBeInstanceOf(TelegramRateLimitedError);
+    expect((textError as TelegramRateLimitedError).retryAfterSeconds).toBe(7);
 
     const membershipClient = createClientWithFakeFetch(() => telegramResponse(rateLimitedBody));
     const membershipError = await captureError(

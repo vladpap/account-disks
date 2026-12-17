@@ -12,6 +12,7 @@ import { registerProjectRoutes } from './routes/projects.js';
 import { registerReceiptRoutes } from './routes/receipts.js';
 import type { Clock } from './telegram/clock.js';
 import type { TelegramClient } from './telegram/client.js';
+import { createOutboxSender, type OutboxSender } from './telegram/outbox-sender.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -23,6 +24,12 @@ declare module 'fastify' {
     telegramClient: TelegramClient;
     /** The injected clock (issue #33); same reasoning as telegramClient. */
     clock: Clock;
+    /**
+     * The outbox sender worker (issue #36). Built here from the injected
+     * dependencies and decorated so the production entry point can drive
+     * its drain loop and the integration tests can call runCycle directly.
+     */
+    outboxSender: OutboxSender;
   }
 }
 
@@ -67,7 +74,10 @@ export interface AppDependencies {
  *
  * The Telegram client and the clock join the composition here (issue #33):
  * they are injected like every other dependency, decorated on the instance
- * for later slices, and never constructed inside the application.
+ * for later slices, and never constructed inside the application. The
+ * outbox sender worker (issue #36) is the one subsystem built FROM those
+ * dependencies here, because it needs the database, the client, the photo
+ * root, the clock, and the logger together.
  *
  * @param dependencies Environment services injected into the application.
  * @returns A configured Fastify instance, not yet listening.
@@ -83,6 +93,18 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
   registerMemberAuthentication(app, dependencies.memberResolver);
   app.decorate('telegramClient', dependencies.telegramClient);
   app.decorate('clock', dependencies.clock);
+  // The outbox sender worker (issue #36) is built here from the injected
+  // dependencies — the single composition point — so both production and
+  // the test harness get the same worker. It performs no I/O on creation;
+  // the caller drives runCycle (production loops, tests call directly).
+  const outboxSender = createOutboxSender({
+    database: dependencies.database,
+    telegramClient: dependencies.telegramClient,
+    photoStorageDirectory: dependencies.photoStorageDirectory,
+    clock: dependencies.clock,
+    logger: dependencies.logger,
+  });
+  app.decorate('outboxSender', outboxSender);
   void app.register(multipart, { limits: { fileSize: MAX_PHOTO_BYTES } });
   registerHealthRoute(app);
   registerCurrentMemberRoute(app);

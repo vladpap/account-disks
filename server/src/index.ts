@@ -5,10 +5,12 @@ import { createAppLogger } from './logging/logger.js';
 import { systemClock } from './telegram/clock.js';
 import { readTelegramConfigFromEnvironment } from './telegram/config.js';
 import { createGrammyTelegramClient } from './telegram/grammy-client.js';
+import { startOutboxSenderWorker } from './telegram/outbox-sender.js';
 
 /**
  * Production entry point: opens the SQLite database, builds the
- * application, and listens for HTTP requests.
+ * application, listens for HTTP requests, and runs the outbox sender
+ * worker (issue #36) that delivers chat notifications in this same process.
  *
  * Environment:
  * - PORT: HTTP port to listen on (default DEFAULT_PORT).
@@ -30,6 +32,14 @@ import { createGrammyTelegramClient } from './telegram/grammy-client.js';
 const DEFAULT_PORT = 3000;
 const DEFAULT_DATABASE_PATH = 'data/disks.db';
 const DEFAULT_PHOTO_STORAGE_DIR = 'data/photos';
+
+/**
+ * How often the outbox sender worker drains pending rows (issue #36). One
+ * second keeps freshly recorded events reaching the chat promptly (issue
+ * #18 user story 6) while leaving headroom for the per-chat rate limit
+ * that issue #37 will enforce on the sends themselves.
+ */
+const DEFAULT_OUTBOX_SENDER_INTERVAL_MS = 1000;
 
 /**
  * Reads the HTTP port from the environment and fails fast with a clear
@@ -90,8 +100,22 @@ try {
   process.exit(1);
 }
 
-/** Closes the server and the database, then exits cleanly. */
+// The outbox sender worker (issue #36) drains pending notifications in this
+// same process (ADR 0001). It drains once immediately — re-sending anything
+// left pending by a previous run — and then on every interval, so delivery
+// is guaranteed by the database state rather than process memory (decision
+// #9). Started only after the server is up, so a listen failure exits before
+// any send is attempted.
+const outboxSenderWorker = startOutboxSenderWorker(app.outboxSender, {
+  intervalMs: DEFAULT_OUTBOX_SENDER_INTERVAL_MS,
+  logger,
+});
+
+/** Closes the sender worker, the server, and the database, then exits cleanly. */
 const shutdown = async (): Promise<void> => {
+  // Stop the drain loop first (awaiting any in-flight cycle) so the database
+  // is not closed underneath a send.
+  await outboxSenderWorker.stop();
   await app.close();
   closeDatabase();
   process.exit(0);
