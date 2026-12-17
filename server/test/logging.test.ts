@@ -11,6 +11,7 @@ import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Logger } from 'pino';
 import { DEFAULT_LOG_LEVEL, REDACTED_VALUE, createAppLogger } from '../src/logging/logger.js';
+import { INIT_DATA_HEADER_NAME } from '../src/telegram/init-data.js';
 
 /** Secrets used by the tests; their values must never appear in output. */
 const FAKE_BOT_TOKEN = '123456:TEST-secret-token-that-must-not-leak';
@@ -107,6 +108,18 @@ describe('createAppLogger (issue #33)', () => {
     logger.info({ initData: FAKE_INIT_DATA }, 'init data received');
     logger.info({ req: { query: { initData: FAKE_INIT_DATA } } }, 'request with query');
     logger.info({ req: { headers: { initdata: FAKE_INIT_DATA } } }, 'request with header');
+
+    const text = stream.allText();
+    expect(text).not.toContain(FAKE_INIT_DATA);
+    expect(text).toContain(REDACTED_VALUE);
+  });
+
+  it('redacts the initData header the mini app carries (issue #34)', () => {
+    // The header name is lowercase, matching how Node exposes request
+    // headers; the redaction path is built from the same constant the
+    // resolver reads, so the two cannot drift apart.
+    const { logger, stream } = createCapturingLogger();
+    logger.info({ req: { headers: { [INIT_DATA_HEADER_NAME]: FAKE_INIT_DATA } } }, 'request with init data header');
 
     const text = stream.allText();
     expect(text).not.toContain(FAKE_INIT_DATA);

@@ -1,4 +1,5 @@
 import { buildApp } from './app.js';
+import { createTelegramMemberResolver } from './auth/telegram-member-resolver.js';
 import { openDatabase } from './db/client.js';
 import { createAppLogger } from './logging/logger.js';
 import { systemClock } from './telegram/clock.js';
@@ -72,13 +73,19 @@ const telegramClient = createGrammyTelegramClient({
   groupChatId: telegramConfiguration.groupChatId,
 });
 
+// Identity verification (issue #34): every request carrying the mini app's
+// initData header is identified by verifying its signature and freshness,
+// then upserted into the users directory. Chat-membership enforcement
+// arrives with issue #35.
+const memberResolver = createTelegramMemberResolver({
+  database,
+  botToken: telegramConfiguration.botToken,
+  clock: systemClock,
+});
+
 const app = buildApp({
   database,
-  // Identity verification (initData signature + chat membership through
-  // the client above) arrives with issues #34/#35; until then no request
-  // resolves a member, so protected routes answer 401 and public routes
-  // keep working.
-  memberResolver: () => null,
+  memberResolver,
   photoStorageDirectory: process.env.PHOTO_STORAGE_DIR ?? DEFAULT_PHOTO_STORAGE_DIR,
   telegramClient,
   clock: systemClock,
