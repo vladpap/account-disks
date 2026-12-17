@@ -5,6 +5,7 @@ import { registerMemberAuthentication, type MemberResolver } from './auth/middle
 import type { AppDatabase } from './db/client.js';
 import { MAX_PHOTO_BYTES } from './domain/photos.js';
 import { registerErrorHandling } from './error-handler.js';
+import { registerChangeLogRoutes } from './routes/change-log.js';
 import { registerHealthRoute } from './routes/health.js';
 import { registerMediaTypeRoutes } from './routes/media-types.js';
 import { registerProjectRoutes } from './routes/projects.js';
@@ -43,5 +44,6 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
   registerMediaTypeRoutes(app, dependencies.database);
   registerProjectRoutes(app, dependencies.database);
   registerReceiptRoutes(app, dependencies.database, dependencies.photoStorageDirectory);
+  registerChangeLogRoutes(app, dependencies.database);
   return app;
 }
