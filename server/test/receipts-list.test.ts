@@ -204,6 +204,33 @@ describe('receipt list (GET /api/receipts)', () => {
     });
   });
 
+  it('combines the project filter with a date range', async () => {
+    await withHarness(async (harness) => {
+      // Two cards of project «Альфа» around the range, one card of «Бета»
+      // inside it: only the AND of project and range survives.
+      const alpha = await recordIntake(harness, 'Альфа', 2);
+      const beta = await recordIntakeToProject(harness, alpha.projectId, 1);
+      const gamma = await recordIntake(harness, 'Бета', 1);
+      stampBusinessDates(harness, alpha.id, { intakeDate: '2026-12-01' });
+      stampBusinessDates(harness, beta.id, { intakeDate: '2026-12-10' });
+      stampBusinessDates(harness, gamma.id, { intakeDate: '2026-12-05' });
+
+      const combined = await harness.app.inject({
+        method: 'GET',
+        url: `/api/receipts?projectId=${alpha.projectId}&intakeDateFrom=2026-12-05&intakeDateTo=2026-12-15`,
+      });
+      expect((combined.json() as { receipts: ReceiptCard[] }).receipts.map((card) => card.id)).toEqual([beta.id]);
+
+      // The project filter alone would still match alpha and beta, and the
+      // range alone would match beta and gamma; together they match none.
+      const emptyCombination = await harness.app.inject({
+        method: 'GET',
+        url: `/api/receipts?projectId=${alpha.projectId}&intakeDateFrom=2026-12-20&intakeDateTo=2026-12-31`,
+      });
+      expect((emptyCombination.json() as { receipts: ReceiptCard[] }).receipts).toEqual([]);
+    });
+  });
+
   it('hides a softly deleted card from participants, in the list and the counter', async () => {
     await withHarness(async (harness) => {
       const alpha = await recordIntake(harness, 'Альфа', 2);
