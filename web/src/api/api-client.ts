@@ -55,6 +55,22 @@ export interface ApiClient {
    * @throws ApiError When the response status is not ok.
    */
   request<T>(path: string, init?: RequestInit): Promise<T>;
+
+  /**
+   * Performs one API request and returns the raw response body as a
+   * Blob (issue #70 photo bytes).
+   *
+   * An <img src> cannot carry the x-telegram-init-data header, so the
+   * screens that show a photo fetch its bytes through this seam and
+   * render them from an object URL instead of pointing <img> at the URL.
+   *
+   * @param path Request path, e.g. '/api/photos/<year-month>/<file>'.
+   * @param init Standard fetch options (method, body, ...); headers are
+   *   merged with the session header, never replaced by it.
+   * @returns The response body as a Blob.
+   * @throws ApiError When the response status is not ok.
+   */
+  requestBlob(path: string, init?: RequestInit): Promise<Blob>;
 }
 
 /**
@@ -69,15 +85,30 @@ export function createApiClient(
   initData: string,
   fetchImpl: typeof fetch = globalThis.fetch,
 ): ApiClient {
+  /**
+   * Sends one request with the session header attached and turns a
+   * failed response into an ApiError; the body reader is left to the
+   * caller (JSON for request, Blob for requestBlob).
+   */
+  async function send(path: string, init: RequestInit = {}): Promise<Response> {
+    const headers = new Headers(init.headers);
+    headers.set(INIT_DATA_HEADER_NAME, initData);
+    const response = await fetchImpl(path, { ...init, headers });
+    if (!response.ok) {
+      throw await toApiError(response);
+    }
+    return response;
+  }
+
   return {
     async request<T>(path: string, init: RequestInit = {}): Promise<T> {
-      const headers = new Headers(init.headers);
-      headers.set(INIT_DATA_HEADER_NAME, initData);
-      const response = await fetchImpl(path, { ...init, headers });
-      if (!response.ok) {
-        throw await toApiError(response);
-      }
+      const response = await send(path, init);
       return (await response.json()) as T;
+    },
+
+    async requestBlob(path: string, init: RequestInit = {}): Promise<Blob> {
+      const response = await send(path, init);
+      return response.blob();
     },
   };
 }

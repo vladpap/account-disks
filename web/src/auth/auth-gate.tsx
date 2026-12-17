@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ApiError, createApiClient } from '../api/api-client.js';
+import { ApiError, createApiClient, type ApiClient } from '../api/api-client.js';
 import { AppShell } from '../app-shell.js';
 import { mapAuthFailureToState, type AuthFailureState } from './auth-state.js';
 import { AuthFailureScreen, CheckingScreen } from './auth-screens.js';
@@ -19,8 +19,11 @@ import { AuthFailureScreen, CheckingScreen } from './auth-screens.js';
  * - a network failure (fetch itself throws) → the transient state,
  *   because retrying is meaningful for it.
  *
- * The gate never lets initData leave it toward anything but the API
- * client, and it never logs the credential.
+ * The gate creates the session API client once per launch and hands it
+ * to the app shell (ticket #41): the data screens fetch through it, so
+ * the initData credential never leaves the gate/client seam, and the
+ * client's stable identity keeps the screens' load effects from
+ * re-running on every render. The gate never logs the credential.
  */
 
 /** Props of the session gate. */
@@ -40,12 +43,14 @@ type GateState = { kind: 'checking' } | { kind: 'ready' } | { kind: 'failed'; fa
  */
 export function AuthGate({ initData }: AuthGateProps) {
   const [state, setState] = useState<GateState>({ kind: 'checking' });
+  // One client per gate mount: the useState initializer runs once, so
+  // every consumer sees the same stable object.
+  const [apiClient] = useState<ApiClient>(() => createApiClient(initData));
 
   const checkSession = useCallback(async (): Promise<void> => {
     setState({ kind: 'checking' });
     try {
-      const client = createApiClient(initData);
-      await client.request<{ telegramUserId: number; isAdmin: boolean }>('/api/me');
+      await apiClient.request<{ telegramUserId: number; isAdmin: boolean }>('/api/me');
       setState({ kind: 'ready' });
     } catch (error) {
       if (error instanceof ApiError) {
@@ -56,7 +61,7 @@ export function AuthGate({ initData }: AuthGateProps) {
       // transient treatment as the 503 outage — retry is meaningful.
       setState({ kind: 'failed', failure: 'transient-failure' });
     }
-  }, [initData]);
+  }, [apiClient]);
 
   useEffect(() => {
     void checkSession();
@@ -66,7 +71,7 @@ export function AuthGate({ initData }: AuthGateProps) {
     return <CheckingScreen />;
   }
   if (state.kind === 'ready') {
-    return <AppShell />;
+    return <AppShell apiClient={apiClient} />;
   }
   return (
     <AuthFailureScreen
