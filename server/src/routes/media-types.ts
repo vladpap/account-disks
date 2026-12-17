@@ -1,3 +1,7 @@
+/**
+ * The media-type reference list route (issue #39): a read-only GET over the
+ * media_types table shared by the mini app and the admin web CRM.
+ */
 import type { FastifyInstance } from 'fastify';
 import { asc } from 'drizzle-orm';
 import { requireMember } from '../auth/middleware.js';
@@ -28,11 +32,10 @@ export interface MediaTypeSummary {
  */
 export function registerMediaTypeRoutes(app: FastifyInstance, database: AppDatabase): void {
   app.get('/api/media-types', { preHandler: requireMember }, async (): Promise<MediaTypeSummary[]> => {
-    const rows = database
+    return database
       .select({ id: mediaTypes.id, name: mediaTypes.name })
       .from(mediaTypes)
       .orderBy(asc(mediaTypes.id))
       .all();
-    return rows;
   });
 }

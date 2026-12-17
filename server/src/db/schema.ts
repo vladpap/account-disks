@@ -59,6 +59,12 @@ export const mediaTypes = sqliteTable(
 );
 
 /**
+ * The kind of a receipt row (glossary: «поступление» vs «свои носители»).
+ * Set at creation, never changed afterwards (docs/data-model.md).
+ */
+export type ReceiptKind = 'intake' | 'own_media';
+
+/**
  * One intake of media: one batch of one type for one project (glossary:
  * "Поступление"). «Свои носители» live in the same table with
  * kind = 'own_media' and are born already handed over (decisions #6, #7).

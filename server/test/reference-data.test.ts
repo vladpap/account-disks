@@ -1,61 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { eq } from 'drizzle-orm';
-import type { Member } from '../src/auth/member.js';
 import type { AppDatabase } from '../src/db/client.js';
-import { mediaTypes, projects, receipts, users } from '../src/db/schema.js';
-import { FIXTURE_TIMESTAMP, FIXTURE_USER_ID } from './support/fixtures.js';
-import { withHarness } from './support/harness.js';
+import { receipts, type ReceiptKind } from '../src/db/schema.js';
+import { FIXTURE_TIMESTAMP, FIXTURE_USER_ID, seedFixtureUser, seedProject, seededDiskTypeId } from './support/fixtures.js';
+import { ADMINISTRATOR_MEMBER, withHarness } from './support/harness.js';
 
 /**
  * Read-only reference data (issue #39): the project list and the media-type
  * list that the mini app and the admin web CRM both read from.
  */
 
-/**
- * Inserts the user that fixture projects attribute their creation to.
- *
- * @param database The harness database to insert into.
- */
-function seedFixtureUser(database: AppDatabase): void {
-  database
-    .insert(users)
-    .values({
-      telegramUserId: FIXTURE_USER_ID,
-      firstName: 'Fixture User',
-      isAdmin: false,
-      createdAt: FIXTURE_TIMESTAMP,
-    })
-    .run();
-}
-
-/**
- * Inserts a project and returns its id.
- *
- * @param database The harness database to insert into.
- * @param name Display name of the project.
- * @returns The new project id.
- */
-function seedProject(database: AppDatabase, name: string): number {
-  database
-    .insert(projects)
-    .values({
-      name,
-      normalizedName: name.toLowerCase(),
-      createdAt: FIXTURE_TIMESTAMP,
-      createdBy: FIXTURE_USER_ID,
-    })
-    .run();
-  const row = database
-    .select({ id: projects.id })
-    .from(projects)
-    .where(eq(projects.normalizedName, name.toLowerCase()))
-    .get()!;
-  return row.id;
-}
-
 /** Defaults every test receipt starts from; tests override what they need. */
 interface ReceiptSeed {
-  kind?: 'intake' | 'own_media';
+  kind?: ReceiptKind;
   projectId: number;
   photoPath?: string | null;
   deletedAt?: string | null;
@@ -69,24 +25,20 @@ interface ReceiptSeed {
  * @param seed The fields to vary; every other column takes its default.
  */
 function seedReceipt(database: AppDatabase, seed: ReceiptSeed): void {
-  const seededDisk = database
-    .select({ id: mediaTypes.id })
-    .from(mediaTypes)
-    .where(eq(mediaTypes.name, 'диск'))
-    .get()!;
+  const kind: ReceiptKind = seed.kind ?? 'intake';
   database
     .insert(receipts)
     .values({
-      kind: seed.kind ?? 'intake',
-      mediaTypeId: seededDisk.id,
+      kind,
+      mediaTypeId: seededDiskTypeId(database),
       quantity: 1,
       projectId: seed.projectId,
       naming: null,
-      intakeDate: seed.kind === 'own_media' ? null : '2026-12-01',
-      intakeAuthorId: seed.kind === 'own_media' ? null : FIXTURE_USER_ID,
+      intakeDate: kind === 'own_media' ? null : '2026-12-01',
+      intakeAuthorId: kind === 'own_media' ? null : FIXTURE_USER_ID,
       intakeNote: null,
       // «Свои носители» are born already handed over (decisions #6, #7).
-      handoverDate: seed.kind === 'own_media' ? '2026-12-01' : null,
+      handoverDate: kind === 'own_media' ? '2026-12-01' : null,
       handoverAuthorId: null,
       handoverNote: null,
       photoPath: seed.photoPath === undefined ? null : seed.photoPath,
@@ -128,7 +80,6 @@ describe('reference data reads', () => {
   });
 
   it('lets an administrator read the reference lists', async () => {
-    const administrator: Member = { telegramUserId: 47110002, isAdmin: true };
     await withHarness(async (harness) => {
       seedFixtureUser(harness.database);
       seedProject(harness.database, 'Проект');
@@ -140,7 +91,7 @@ describe('reference data reads', () => {
       expect(mediaTypeResponse.json()).toHaveLength(4);
       expect(projectResponse.statusCode).toBe(200);
       expect(projectResponse.json()).toHaveLength(1);
-    }, { member: administrator });
+    }, { member: ADMINISTRATOR_MEMBER });
   });
 
   it('lists projects with name, receipt count, and photo thumbnail', async () => {
@@ -176,7 +127,7 @@ describe('reference data reads', () => {
     }, { member: null });
   });
 
-  it('counts only live intake cards toward receiptsCount', async () => {
+  it('counts only non-deleted intake cards toward receiptsCount', async () => {
     await withHarness(async (harness) => {
       const { database } = harness;
       seedFixtureUser(database);
@@ -205,7 +156,7 @@ describe('reference data reads', () => {
     });
   });
 
-  it('picks the newest live card photo as the thumbnail', async () => {
+  it('picks the newest non-deleted card photo as the thumbnail', async () => {
     await withHarness(async (harness) => {
       const { database } = harness;
       seedFixtureUser(database);

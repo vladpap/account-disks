@@ -1,3 +1,7 @@
+/**
+ * The project list route (issue #39): a read-only GET over projects with
+ * the receipt count and thumbnail photo path the main screen shows.
+ */
 import type { FastifyInstance } from 'fastify';
 import { asc, isNull } from 'drizzle-orm';
 import { requireMember } from '../auth/middleware.js';

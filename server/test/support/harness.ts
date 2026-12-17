@@ -9,6 +9,9 @@ import { openDatabase, type AppDatabase, type OpenedDatabase } from '../../src/d
 /** The test member substituted by default; tests may override it. */
 export const TEST_MEMBER: Member = { telegramUserId: 47110001, isAdmin: false };
 
+/** The administrator member substituted by tests that exercise admin access. */
+export const ADMINISTRATOR_MEMBER: Member = { telegramUserId: 47110002, isAdmin: true };
+
 /** Prefix for temporary directories created by the harness and database tests. */
 export const TEMPORARY_DIRECTORY_PREFIX = 'account-disks-test-';
 
