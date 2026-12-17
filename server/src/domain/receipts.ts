@@ -824,14 +824,17 @@ export interface ReceiptListItem extends ReceiptCard {
 }
 
 /**
- * Formats a users-directory row into the card's display author name
- * (issue #71): `firstName (@username)` when the user has a Telegram
- * username, plain `firstName` when it is null.
+ * Formats a users-directory row into the display author name (issue
+ * #71): `firstName (@username)` when the user has a Telegram username,
+ * plain `firstName` when it is null.
+ *
+ * Shared with the change journal (issue #53, domain/change-log.ts) so
+ * the card list and the journal label authors identically.
  *
  * @param directoryUser The users-directory row of the author.
- * @returns The display name the card list exposes.
+ * @returns The display name the card list and the journal expose.
  */
-function formatAuthorName(directoryUser: { firstName: string; username: string | null }): string {
+export function formatAuthorName(directoryUser: { firstName: string; username: string | null }): string {
   return directoryUser.username === null
     ? directoryUser.firstName
     : `${directoryUser.firstName} (@${directoryUser.username})`;
