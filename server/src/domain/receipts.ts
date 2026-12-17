@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, desc, eq, gte, isNotNull, isNull, lte } from 'drizzle-orm';
 import type { Member } from '../auth/member.js';
 import type { AppDatabase, TransactionScope } from '../db/client.js';
 import { HttpError } from '../errors.js';
@@ -14,12 +14,13 @@ import {
 import { resolveProjectId, type ProjectSelector } from './projects.js';
 
 /**
- * Receipt domain operations (issues #24–25, spec #17 «Операции над карточками»).
+ * Receipt domain operations (issues #24–26, spec #17 «Операции над карточками»).
  *
  * Every action writes the card row, the immutable change-log entry, and the
  * outbox row in one transaction, following the lifecycle in
  * docs/data-model.md. This module covers intake («поступление»), handover
- * («отдача»), and «свои носители» (own media).
+ * («отдача»), and «свои носители» (own media), plus the filtered card list
+ * and the «в наличии» counter the interfaces read (issue #26).
  */
 
 /**
@@ -492,4 +493,126 @@ export function getReceiptById(
     return null;
   }
   return toReceiptCard(row);
+}
+
+/**
+ * The «в наличии» counter the main screen shows (issue #26, decision #5):
+ * «В наличии: N поступлений · M проектов».
+ *
+ * «В наличии» is derived from dates, never stored (glossary): an intake
+ * with an intake date and no handover date. N counts those cards; M counts
+ * the distinct projects they belong to. Softly deleted cards are «удалён»,
+ * not «в наличии», so they never count.
+ */
+export interface InStockCounter {
+  /** Number of «в наличии» intakes (N in the counter wording). */
+  receiptsInStock: number;
+  /** Number of projects with at least one «в наличии» intake (M). */
+  projectsInStock: number;
+}
+
+/**
+ * The filters the card list accepts (issue #26, decision #5): the project
+ * and date ranges the mini app's registry filters by. Every filter is
+ * optional; absent filters do not restrict the list. Date bounds are
+ * inclusive 'YYYY-MM-DD' business dates; a card whose date is NULL never
+ * matches a range on that date.
+ */
+export interface ReceiptListFilter {
+  /** Restrict the list to the cards of this project. */
+  projectId?: number;
+  /** Earliest intake date, inclusive. */
+  intakeDateFrom?: string;
+  /** Latest intake date, inclusive. */
+  intakeDateTo?: string;
+  /** Earliest handover date, inclusive. */
+  handoverDateFrom?: string;
+  /** Latest handover date, inclusive. */
+  handoverDateTo?: string;
+}
+
+/**
+ * A card as the list endpoint exposes it (issue #26): the card plus its
+ * soft-delete stamp. Participants never receive deleted cards, so their
+ * items always carry deletedAt = null; administrators see deleted cards
+ * marked, which the admin registry (issue #49) renders as such.
+ */
+export interface ReceiptListItem extends ReceiptCard {
+  /** Soft-delete stamp (UTC, ISO 8601); null while the card is in the registry. */
+  deletedAt: string | null;
+}
+
+/**
+ * Lists receipt cards matching a filter, newest first (issue #26).
+ *
+ * Soft-delete visibility follows decision #3, the same rule as the card
+ * read: deleted cards are invisible to participants and visible to
+ * administrators.
+ *
+ * @param database The database to query.
+ * @param filter The validated list filters; absent keys do not restrict.
+ * @param viewer The authenticated member reading the list.
+ * @returns The matching cards, newest first (creation time, id as tie-break).
+ */
+export function listReceipts(
+  database: AppDatabase,
+  filter: ReceiptListFilter,
+  viewer: Member,
+): ReceiptListItem[] {
+  const conditions = [];
+  if (!viewer.isAdmin) {
+    conditions.push(isNull(receipts.deletedAt));
+  }
+  if (filter.projectId !== undefined) {
+    conditions.push(eq(receipts.projectId, filter.projectId));
+  }
+  if (filter.intakeDateFrom !== undefined) {
+    conditions.push(gte(receipts.intakeDate, filter.intakeDateFrom));
+  }
+  if (filter.intakeDateTo !== undefined) {
+    conditions.push(lte(receipts.intakeDate, filter.intakeDateTo));
+  }
+  if (filter.handoverDateFrom !== undefined) {
+    conditions.push(gte(receipts.handoverDate, filter.handoverDateFrom));
+  }
+  if (filter.handoverDateTo !== undefined) {
+    conditions.push(lte(receipts.handoverDate, filter.handoverDateTo));
+  }
+  return database
+    .select()
+    .from(receipts)
+    .where(conditions.length > 0 ? and(...conditions) : undefined)
+    .orderBy(desc(receipts.createdAt), desc(receipts.id))
+    .all()
+    .map((row) => ({ ...toReceiptCard(row), deletedAt: row.deletedAt }));
+}
+
+/**
+ * Computes the «в наличии» counter over the whole registry (issue #26).
+ *
+ * The counter is the registry summary the main screen shows after every
+ * action; it is not affected by list filters. Cards are selected by their
+ * dates — the only source of status (decision: statuses are derived, never
+ * stored).
+ *
+ * @param database The database to query.
+ * @returns The counter: how many «в наличии» intakes there are, and how
+ *   many projects they belong to.
+ */
+export function getInStockCounter(database: AppDatabase): InStockCounter {
+  const inStockRows = database
+    .select({ projectId: receipts.projectId })
+    .from(receipts)
+    .where(
+      and(
+        isNotNull(receipts.intakeDate),
+        isNull(receipts.handoverDate),
+        isNull(receipts.deletedAt),
+      ),
+    )
+    .all();
+  return {
+    receiptsInStock: inStockRows.length,
+    projectsInStock: new Set(inStockRows.map((row) => row.projectId)).size,
+  };
 }

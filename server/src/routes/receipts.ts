@@ -6,9 +6,13 @@ import { HttpError } from '../errors.js';
 import {
   createIntakeReceipt,
   createOwnMediaReceipt,
+  getInStockCounter,
   getReceiptById,
   handOverReceipt,
+  listReceipts,
+  type InStockCounter,
   type ReceiptCard,
+  type ReceiptListItem,
 } from '../domain/receipts.js';
 import { todayInMoscow } from '../domain/dates.js';
 import {
@@ -21,8 +25,9 @@ import {
 import type { ProjectSelector } from '../domain/projects.js';
 
 /**
- * The receipt routes (issues #24–25): POST /api/receipts records an intake
- * («поступление») from the mini app's short form; GET /api/receipts/:id
+ * The receipt routes (issues #24–26): POST /api/receipts records an intake
+ * («поступление») from the mini app's short form; GET /api/receipts lists
+ * cards with filters and the «в наличии» counter; GET /api/receipts/:id
  * reads one card back; POST /api/receipts/:id/handover marks a «в наличии»
  * card as handed over («отдача»); POST /api/receipts/own-media records
  * «свои носители», which are born already handed over. The admin
@@ -34,6 +39,32 @@ const PHOTO_FIELD_NAME = 'photo';
 
 /** The @fastify/multipart error code for a file over the configured limit. */
 const REQUEST_FILE_TOO_LARGE_CODE = 'FST_REQ_FILE_TOO_LARGE';
+
+/**
+ * The response body of the card list (issue #26): the filtered cards plus
+ * the «в наличии» counter the main screen shows (decision #5).
+ */
+export interface ReceiptListResponse {
+  /** Cards matching the filters, newest first; deleted cards are visible
+   *  only to administrators, marked by their deletedAt stamp. */
+  receipts: ReceiptListItem[];
+  /** The «в наличии» summary of the whole registry (decision #5). */
+  counter: InStockCounter;
+}
+
+/**
+ * Validation schema for the card list query (issue #26). Date bounds are
+ * 'YYYY-MM-DD' business dates (zod checks the calendar date itself).
+ * Unknown parameters are stripped by zod, so clients may add parameters
+ * without breaking the list.
+ */
+const receiptListQuerySchema = z.object({
+  projectId: z.coerce.number().int().min(1).optional(),
+  intakeDateFrom: z.iso.date().optional(),
+  intakeDateTo: z.iso.date().optional(),
+  handoverDateFrom: z.iso.date().optional(),
+  handoverDateTo: z.iso.date().optional(),
+});
 
 /** Path-params schema for the card read route. */
 const receiptIdParamsSchema = z.object({
@@ -237,7 +268,7 @@ function createCardWithPhotoRollback(
 }
 
 /**
- * Registers the receipt routes (issues #24–25).
+ * Registers the receipt routes (issues #24–26).
  *
  * POST /api/receipts records an intake from the short form: the project is
  * resolved or created on the spot, the photo is stored under the month/uuid
@@ -245,6 +276,12 @@ function createCardWithPhotoRollback(
  * row are written in one transaction. The business date is «сегодня» in
  * Europe/Moscow and the author is the authenticated member; both are set by
  * the server, never taken from the form.
+ *
+ * GET /api/receipts lists cards with optional filters (project, intake
+ * date range, handover date range — decision #5) and the whole-registry
+ * «в наличии» counter (issue #26). Cards are newest first; soft-deleted
+ * cards are hidden from participants and shown to administrators, marked
+ * by their deletedAt stamp (decision #3).
  *
  * GET /api/receipts/:id reads one card back. Soft-deleted cards are hidden
  * from participants and shown to administrators (decision #3).
@@ -301,6 +338,14 @@ export function registerReceiptRoutes(
       }),
     );
     return reply.status(201).send(card);
+  });
+
+  app.get('/api/receipts', { preHandler: requireMember }, async (request): Promise<ReceiptListResponse> => {
+    const query = receiptListQuerySchema.parse(request.query);
+    return {
+      receipts: listReceipts(database, query, requireAuthenticatedMember(request)),
+      counter: getInStockCounter(database),
+    };
   });
 
   app.get('/api/receipts/:id', { preHandler: requireMember }, async (request, reply) => {
