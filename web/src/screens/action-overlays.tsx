@@ -1,25 +1,31 @@
 import { useState, type CSSProperties } from 'react';
+import { useLocation } from 'react-router-dom';
 import { VStack } from '@astryxdesign/core/Layout';
 import { BottomSheet } from '@astryxdesign/core/BottomSheet';
 import { Button } from '@astryxdesign/core/Button';
 import { Heading, Text } from '@astryxdesign/core/Text';
+import type { ApiClient } from '../api/api-client.js';
+import { IntakeSheet } from '../intake/intake-sheet.js';
+import { parseProjectIdFromPath } from '../intake/current-project.js';
 
 /**
- * Action overlays of the mini app frame (issue #40, spec #19 variant B).
+ * Action overlays of the mini app frame (issues #40 and #45, spec #19
+ * variant B).
  *
  * Variant B has no bottom tab bar: the floating ACTION PANEL with the
  * two buttons «Поступление» and «Свои носители» (решение #4) opens the
  * action bottom sheets as OVERLAY STATE over the current screen — never
- * as separate routes. This module pins that mechanism: one state value
- * names the open sheet, the panel buttons set it, the sheets are
- * controlled BottomSheets that close through onOpenChange.
+ * as separate routes. One state value names the open sheet, the panel
+ * buttons set it, and the sheets are controlled BottomSheets that close
+ * through onOpenChange.
  *
- * The sheet contents are placeholders; the real intake form (ticket
- * #45) and own-media form (ticket #46) fill them and then switch the
- * sheets to purpose="form" + height="tall" (the documented setup for
- * sheets with text inputs, see the exploration notes). Astryx has no
- * FAB component, so the panel is a Button stack with elevation, pinned
- * to the bottom-right corner with token offsets (docs layout).
+ * The intake sheet is the real form now (ticket #45): purpose="form" +
+ * height="tall" per the frame's documented setup, pre-filled with the
+ * open project when the route is /project/:id (story 16). The
+ * own-media sheet keeps its placeholder until ticket #46 fills it the
+ * same way. Astryx has no FAB component, so the panel is a Button stack
+ * with elevation, pinned to the bottom-right corner with token offsets
+ * (docs layout).
  */
 
 /** The action sheets the floating panel opens. */
@@ -34,18 +40,33 @@ const overlayStyles: Record<string, CSSProperties> = {
   },
 };
 
-/** The placeholder copy shared by both sheets until their forms land. */
+/** The placeholder copy of the own-media sheet until ticket #46. */
 const FORM_COMING_DESCRIPTION = 'Форма появится в следующей версии приложения.';
+
+/** Props of the action overlays. */
+export interface ActionOverlaysProps {
+  /**
+   * The session API client created by the auth gate (ticket #41); the
+   * intake form submits through it, attaching the session header to
+   * every request like every other API call of the launch.
+   */
+  apiClient: ApiClient;
+}
 
 /**
  * The floating action panel and the two action bottom sheets.
  *
+ * @param props The session API client the intake form submits through.
  * @returns The fixed panel (bottom-right, two elevated buttons) and the
  *   controlled sheets; sheet state lives here as overlay state, beside
  *   the router, over whichever screen is current.
  */
-export function ActionOverlays() {
+export function ActionOverlays({ apiClient }: ActionOverlaysProps) {
   const [openSheet, setOpenSheet] = useState<ActionSheetName | null>(null);
+  // The sheet lives beside the router, so it reads the open project from
+  // the location path (story 16); the main screen has none.
+  const location = useLocation();
+  const currentProjectId = parseProjectIdFromPath(location.pathname);
 
   const openSheetNamed = (name: ActionSheetName): void => {
     setOpenSheet(name);
@@ -73,17 +94,12 @@ export function ActionOverlays() {
           onClick={() => openSheetNamed('own-media')}
         />
       </VStack>
-      <BottomSheet
+      <IntakeSheet
+        apiClient={apiClient}
         isOpen={openSheet === 'intake'}
         onOpenChange={onOpenChangeFor('intake')}
-        label="Поступление"
-        padding={4}
-      >
-        <VStack gap={3}>
-          <Heading level={2}>Поступление</Heading>
-          <Text color="secondary">{FORM_COMING_DESCRIPTION}</Text>
-        </VStack>
-      </BottomSheet>
+        currentProjectId={currentProjectId}
+      />
       <BottomSheet
         isOpen={openSheet === 'own-media'}
         onOpenChange={onOpenChangeFor('own-media')}

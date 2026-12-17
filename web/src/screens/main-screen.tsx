@@ -22,6 +22,7 @@ import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import type { ApiClient } from '../api/api-client.js';
 import { fetchMainScreenData, type MainScreenData } from '../api/main-screen-data.js';
+import { dataRefreshBus } from '../data/refresh-bus.js';
 import { formatReceiptCount } from '../format/receipt-count.js';
 import { formatStockSummaryLine } from '../format/stock-summary.js';
 import { filterProjectsBySegment, type SegmentValue } from './project-segments.js';
@@ -49,7 +50,10 @@ import { screenFrameStyles } from './frame-styles.js';
  *
  * Loading shows skeleton rows, an empty list an EmptyState, and a
  * failed load an error Banner with a retry (the screen has no partial
- * state). The search field stays inert until ticket #42.
+ * state). After every action the intake sheet emits dataRefreshBus
+ * (решение #5: the summary and lists refresh immediately), and this
+ * screen refetches on every notification. The search field stays inert
+ * until ticket #42.
  */
 
 /** Segment values; the visible labels are GLOSSARY.md terms. */
@@ -114,6 +118,18 @@ export function MainScreen({ apiClient }: MainScreenProps) {
       isEffectCurrent = false;
     };
   }, [apiClient, loadAttempt]);
+
+  // The intake sheet (ticket #45) emits the refresh bus on every save
+  // (решение #5: the summary and lists refresh immediately); the screen
+  // refetches on each notification. The unsubscribe runs on unmount, so
+  // a remounted screen never double-fetches (the bus contract in
+  // refresh-bus.ts).
+  useEffect(() => {
+    const unsubscribeFromRefresh = dataRefreshBus.subscribe(() => {
+      setLoadAttempt((attempt) => attempt + 1);
+    });
+    return unsubscribeFromRefresh;
+  }, []);
 
   const visibleProjects =
     screenState.kind === 'ready'
