@@ -87,6 +87,91 @@ export interface OutboxSender {
   runCycle(): Promise<OutboxCycleSummary>;
 }
 
+/** Options for the production drain loop (issue #36). */
+export interface OutboxSenderWorkerOptions {
+  /** Delay between drain cycles, in milliseconds. */
+  intervalMs: number;
+  /** Logger for loop-level failures, such as a database error during select. */
+  logger: FastifyBaseLogger;
+}
+
+/** A running production drain loop, with a handle to stop it. */
+export interface OutboxSenderWorker {
+  /**
+   * Stops the loop: no further drain cycles are scheduled. A cycle already
+   * in flight is allowed to finish; its sends are committed per row.
+   */
+  stop(): Promise<void>;
+}
+
+/**
+ * Starts the production drain loop around a sender (issue #36).
+ *
+ * The loop drains once immediately — so `pending` rows left by a previous
+ * process go out without waiting for the first interval (restart safety,
+ * issue #18 decision #9) — and then once per `intervalMs`. A cycle that
+ * throws (a database problem, not a per-row send failure) is logged and the
+ * loop keeps going, so one bad drain never stalls delivery forever.
+ *
+ * This is production plumbing: it owns the real timer. Tests call
+ * runCycle directly and drive this helper with fake timers, so no test
+ * depends on real time.
+ *
+ * @param sender The worker whose runCycle is drained on each tick.
+ * @param options The drain interval and the logger for loop failures.
+ * @returns A handle whose stop() ends the loop.
+ */
+export function startOutboxSenderWorker(
+  sender: OutboxSender,
+  options: OutboxSenderWorkerOptions,
+): OutboxSenderWorker {
+  let stopped = false;
+  let timer: NodeJS.Timeout | null = null;
+  let inFlightCycle: Promise<void> | null = null;
+
+  const drainOnceAndReschedule = async (): Promise<void> => {
+    if (stopped) {
+      return;
+    }
+    try {
+      await sender.runCycle();
+    } catch (error) {
+      // A drain-level failure (the select itself) must not kill the worker;
+      // the next cycle retries. Per-row send failures never reach here —
+      // runCycle catches those and leaves the row pending (issue #36).
+      options.logger.error({ err: error }, 'Outbox drain cycle failed; retrying next cycle');
+    }
+    if (!stopped) {
+      timer = setTimeout(() => void drainOnceAndReschedule(), options.intervalMs);
+    }
+  };
+
+  const startCycle = (): void => {
+    inFlightCycle = drainOnceAndReschedule().finally(() => {
+      inFlightCycle = null;
+    });
+  };
+
+  // Kick off the first drain immediately (restart safety), without blocking
+  // the caller; the returned handle lets the entry point stop the loop.
+  startCycle();
+
+  return {
+    async stop(): Promise<void> {
+      stopped = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      // Let a drain already in flight finish before the caller tears the
+      // database down, so shutdown never closes the DB mid-cycle.
+      if (inFlightCycle !== null) {
+        await inFlightCycle;
+      }
+    },
+  };
+}
+
 /** One pending outbox row joined with everything the message needs. */
 interface PendingOutboxRow {
   /** Outbox row id, used to write the sent bookkeeping back. */
