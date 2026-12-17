@@ -1,8 +1,13 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   MAX_PHOTO_BYTES,
   buildPhotoRelativePath,
   detectImageFormat,
+  readPhotoFile,
+  savePhotoFile,
 } from '../src/domain/photos.js';
 import { MINIMAL_JPEG_BYTES, MINIMAL_PNG_BYTES } from './support/fixtures.js';
 
@@ -63,5 +68,36 @@ describe('buildPhotoRelativePath', () => {
 describe('MAX_PHOTO_BYTES', () => {
   it('is 10 MB (the Bot API photo limit the notification must respect)', () => {
     expect(MAX_PHOTO_BYTES).toBe(10 * 1024 * 1024);
+  });
+});
+
+/**
+ * Runs the test body against a fresh temporary photo storage root and
+ * always removes it afterwards (the read tests need real files on disk).
+ *
+ * @param run The test body; receives the temporary storage root.
+ */
+function withTemporaryPhotoStorage(run: (storageRoot: string) => void): void {
+  const storageRoot = mkdtempSync(path.join(tmpdir(), 'account-disks-photos-'));
+  try {
+    run(storageRoot);
+  } finally {
+    rmSync(storageRoot, { recursive: true, force: true });
+  }
+}
+
+describe('readPhotoFile', () => {
+  it('returns the photo bytes stored under the relative path', () => {
+    withTemporaryPhotoStorage((storageRoot) => {
+      savePhotoFile(storageRoot, 'photos/2026-12/stored-photo.jpg', MINIMAL_JPEG_BYTES);
+
+      expect(readPhotoFile(storageRoot, 'photos/2026-12/stored-photo.jpg')).toEqual(MINIMAL_JPEG_BYTES);
+    });
+  });
+
+  it('returns null when no file is stored under the path', () => {
+    withTemporaryPhotoStorage((storageRoot) => {
+      expect(readPhotoFile(storageRoot, 'photos/2026-12/missing-photo.jpg')).toBeNull();
+    });
   });
 });
