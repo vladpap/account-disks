@@ -1,3 +1,5 @@
+import { existsSync, readdirSync } from 'node:fs';
+import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import type { AppDatabase } from '../../src/db/client.js';
 import { mediaTypes, projects, receipts, users } from '../../src/db/schema.js';
@@ -117,6 +119,24 @@ export interface IntakeFormOptions {
 }
 
 /**
+ * Appends the photo part to a multipart form body.
+ *
+ * `undefined` means "use the default minimal jpeg"; `null` means "omit the
+ * photo part entirely". Used by both the intake and the own-media form
+ * builders so the photo semantics live in one place.
+ *
+ * @param form The form body to append to.
+ * @param photo The photo choice from the caller.
+ */
+function appendPhotoPart(form: FormData, photo: Blob | null | undefined): void {
+  const photoToAttach =
+    photo === undefined ? new Blob([MINIMAL_JPEG_BYTES], { type: 'image/jpeg' }) : photo;
+  if (photoToAttach !== null) {
+    form.append('photo', photoToAttach, 'photo.jpg');
+  }
+}
+
+/**
  * Builds a multipart intake form body for the receipt routes.
  *
  * @param options The form fields and optional photo.
@@ -132,17 +152,77 @@ export function buildIntakeForm(options: IntakeFormOptions): FormData {
   }
   form.append('mediaTypeId', String(options.mediaTypeId));
   form.append('quantity', String(options.quantity));
-  const photo =
-    options.photo === undefined
-      ? new Blob([MINIMAL_JPEG_BYTES], { type: 'image/jpeg' })
-      : options.photo;
-  if (photo !== null) {
-    form.append('photo', photo, 'photo.jpg');
-  }
+  appendPhotoPart(form, options.photo);
   for (const [fieldName, value] of Object.entries(options.extraFields ?? {})) {
     form.append(fieldName, value);
   }
   return form;
+}
+
+/** Options for the shared own-media form builder. */
+export interface OwnMediaFormOptions {
+  /**
+   * Existing project id; own media picks from existing projects only and
+   * never creates one on the spot (issue #25).
+   */
+  projectId: number;
+  /** Media type id from the reference list; required. */
+  mediaTypeId: number;
+  /** Batch size; required. */
+  quantity: number;
+  /**
+   * Photo blob to attach; defaults to a minimal jpeg. Pass null to omit the
+   * photo part entirely (the photo is optional for own media).
+   */
+  photo?: Blob | null;
+  /** Extra form fields, e.g. handoverNote, naming, or probe fields. */
+  extraFields?: Record<string, string>;
+}
+
+/**
+ * Builds a multipart own-media («свои носители») form body for the receipt
+ * routes.
+ *
+ * @param options The form fields and optional photo.
+ * @returns A FormData body ready for app.inject.
+ */
+export function buildOwnMediaForm(options: OwnMediaFormOptions): FormData {
+  const form = new FormData();
+  form.append('projectId', String(options.projectId));
+  form.append('mediaTypeId', String(options.mediaTypeId));
+  form.append('quantity', String(options.quantity));
+  appendPhotoPart(form, options.photo);
+  for (const [fieldName, value] of Object.entries(options.extraFields ?? {})) {
+    form.append(fieldName, value);
+  }
+  return form;
+}
+
+/**
+ * Lists every file under a storage root, recursively, as paths relative to
+ * the root; used to assert the photo tree is empty after a rollback.
+ *
+ * @param root The storage root to walk.
+ * @returns Relative file paths found under the root; empty when the root
+ *   does not exist yet.
+ */
+export function listFilesUnder(root: string): string[] {
+  if (!existsSync(root)) {
+    return [];
+  }
+  const found: string[] = [];
+  const walk = (directory: string): void => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const entryPath = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        walk(entryPath);
+      } else {
+        found.push(path.relative(root, entryPath));
+      }
+    }
+  };
+  walk(root);
+  return found;
 }
 
 /** Ids of the rows insertFixtureRows places in the database. */

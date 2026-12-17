@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
@@ -6,6 +6,7 @@ import { todayInMoscow } from '../src/domain/dates.js';
 import type { ReceiptCard } from '../src/domain/receipts.js';
 import { changeLog, outbox, projects, receipts } from '../src/db/schema.js';
 import {
+  listFilesUnder,
   MINIMAL_JPEG_BYTES,
   MINIMAL_PNG_BYTES,
   buildIntakeForm,
@@ -162,7 +163,7 @@ describe('receipt intake (POST /api/receipts)', () => {
 
       expect(response.statusCode).toBe(409);
       // The photo was written before the transaction, then rolled back.
-      expect(listPhotoFiles(harness.photoDirectory)).toHaveLength(0);
+      expect(listFilesUnder(harness.photoDirectory)).toHaveLength(0);
     });
   });
 
@@ -332,7 +333,7 @@ describe('receipt intake (POST /api/receipts)', () => {
       const body = response.json() as { error: { code: string } };
       expect(body.error.code).toBe('photo_too_large');
       expect(harness.database.select().from(receipts).all()).toHaveLength(0);
-      expect(listPhotoFiles(harness.photoDirectory)).toHaveLength(0);
+      expect(listFilesUnder(harness.photoDirectory)).toHaveLength(0);
     });
   });
 
@@ -444,29 +445,3 @@ describe('receipt intake (POST /api/receipts)', () => {
     });
   });
 });
-
-/**
- * Lists every file under a storage root, recursively, as paths relative to
- * the root; used to assert the photo tree is empty after a rollback.
- *
- * @param root The storage root to walk.
- * @returns Relative file paths found under the root.
- */
-function listPhotoFiles(root: string): string[] {
-  if (!existsSync(root)) {
-    return [];
-  }
-  const found: string[] = [];
-  const walk = (directory: string): void => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const entryPath = path.join(directory, entry.name);
-      if (entry.isDirectory()) {
-        walk(entryPath);
-      } else {
-        found.push(path.relative(root, entryPath));
-      }
-    }
-  };
-  walk(root);
-  return found;
-}

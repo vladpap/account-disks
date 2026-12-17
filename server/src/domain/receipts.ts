@@ -1,17 +1,17 @@
 import { eq } from 'drizzle-orm';
 import type { Member } from '../auth/member.js';
-import type { AppDatabase } from '../db/client.js';
+import type { AppDatabase, TransactionScope } from '../db/client.js';
 import { HttpError } from '../errors.js';
 import { changeLog, mediaTypes, outbox, receipts, type ReceiptKind } from '../db/schema.js';
 import { resolveIntakeProjectId, type IntakeProjectSelector } from './projects.js';
 
 /**
- * Receipt domain operations (issue #24, spec #17 «Операции над карточками»).
+ * Receipt domain operations (issues #24–25, spec #17 «Операции над карточками»).
  *
  * Every action writes the card row, the immutable change-log entry, and the
  * outbox row in one transaction, following the lifecycle in
- * docs/data-model.md. This module covers intake («поступление»); handover
- * and «свои носители» arrive with issue #25.
+ * docs/data-model.md. This module covers intake («поступление»), handover
+ * («отдача»), and «свои носители» (own media).
  */
 
 /**
@@ -73,9 +73,64 @@ export interface CreateIntakeReceiptCommand {
   author: Member;
 }
 
+/** Everything the handover operation needs; the caller validates the inputs. */
+export interface HandOverReceiptCommand {
+  /** The card to mark handed over. */
+  receiptId: number;
+  /** Business handover date, 'YYYY-MM-DD' in Europe/Moscow (todayInMoscow). */
+  handoverDate: string;
+  /** Handover note, including a partial-handover description; null when empty. */
+  handoverNote: string | null;
+  /** The authenticated member the action is attributed to. */
+  author: Member;
+}
+
+/** Everything the own-media operation needs; the caller validates the inputs. */
+export interface CreateOwnMediaReceiptCommand {
+  /** Media type id from the reference list. */
+  mediaTypeId: number;
+  /** Batch size; at least 1 (schema CHECK and zod both enforce). */
+  quantity: number;
+  /** Existing project id; own media never creates a project on the spot. */
+  projectId: number;
+  /** Handover note, including a partial-handover description; null when empty. */
+  handoverNote: string | null;
+  /** Business handover date, 'YYYY-MM-DD' in Europe/Moscow (todayInMoscow). */
+  handoverDate: string;
+  /**
+   * Relative photo path of the file already written to disk, or null when
+   * the form carried no photo (the photo is optional for own media); the
+   * caller removes the file again if this operation fails.
+   */
+  photoPath: string | null;
+  /** The authenticated member the action is attributed to. */
+  author: Member;
+}
+
 /** Narrows a stored kind string to the schema's ReceiptKind union. */
 function isReceiptKind(value: string): value is ReceiptKind {
   return value === 'intake' || value === 'own_media';
+}
+
+/**
+ * Checks that a media type exists in the reference list.
+ *
+ * @param database The transaction scope to work in.
+ * @param mediaTypeId The media type id from the form.
+ * @returns The media type id.
+ * @throws HttpError 400 "media_type_not_found" when the id is not in the
+ *   reference list.
+ */
+function requireExistingMediaTypeId(database: TransactionScope, mediaTypeId: number): number {
+  const mediaType = database
+    .select({ id: mediaTypes.id })
+    .from(mediaTypes)
+    .where(eq(mediaTypes.id, mediaTypeId))
+    .get();
+  if (mediaType === undefined) {
+    throw new HttpError(400, 'media_type_not_found', `Media type ${mediaTypeId} does not exist`);
+  }
+  return mediaType.id;
 }
 
 /**
@@ -134,15 +189,7 @@ export function createIntakeReceipt(database: AppDatabase, command: CreateIntake
 
   return database.transaction((tx) => {
     const projectId = resolveIntakeProjectId(tx, command.project, command.author.telegramUserId, createdAtUtc);
-
-    const mediaType = tx
-      .select({ id: mediaTypes.id })
-      .from(mediaTypes)
-      .where(eq(mediaTypes.id, command.mediaTypeId))
-      .get();
-    if (mediaType === undefined) {
-      throw new HttpError(400, 'media_type_not_found', `Media type ${command.mediaTypeId} does not exist`);
-    }
+    requireExistingMediaTypeId(tx, command.mediaTypeId);
 
     // One row-values object feeds both the insert and the returned card
     // (via toReceiptCard), so the receipt column list lives in a single
@@ -192,6 +239,180 @@ export function createIntakeReceipt(database: AppDatabase, command: CreateIntake
       .run();
 
     return toReceiptCard({ ...receiptRow, id: receiptId });
+  });
+}
+
+/**
+ * Records «свои носители» (own media) as one transaction (issue #25): the
+ * card is born already handed over — handover date is today in Moscow and
+ * the author is the submitting member — with the «created» change-log
+ * entry and the «own_media_handed_over» outbox row in the same
+ * transaction. The project must already exist (own media never creates a
+ * project on the spot), and naming is never filled (docs/data-model.md).
+ *
+ * @param database The database to run the transaction on.
+ * @param command The validated own-media command.
+ * @returns The created receipt card.
+ * @throws HttpError from project/media-type resolution (400 codes); any
+ *   database failure rolls the whole transaction back.
+ */
+export function createOwnMediaReceipt(database: AppDatabase, command: CreateOwnMediaReceiptCommand): ReceiptCard {
+  // Same invariant as intake: the route's zod schema and the schema CHECK
+  // reject quantity < 1 as well, but the domain operation enforces it
+  // itself so no caller can bypass it (spec #17: invariants hold at schema
+  // AND domain level).
+  if (command.quantity < 1) {
+    throw new HttpError(400, 'validation_failed', 'Quantity must be at least 1');
+  }
+
+  const createdAtUtc = new Date().toISOString();
+
+  return database.transaction((tx) => {
+    // Existing projects only: resolveIntakeProjectId's existing branch
+    // answers 400 "project_not_found" for a missing one.
+    const projectId = resolveIntakeProjectId(
+      tx,
+      { kind: 'existing', projectId: command.projectId },
+      command.author.telegramUserId,
+      createdAtUtc,
+    );
+    requireExistingMediaTypeId(tx, command.mediaTypeId);
+
+    // One row-values object feeds both the insert and the returned card
+    // (via toReceiptCard), mirroring the intake operation.
+    const receiptRow = {
+      kind: 'own_media',
+      mediaTypeId: command.mediaTypeId,
+      quantity: command.quantity,
+      projectId,
+      // Own media carries neither naming nor an intake half
+      // (docs/data-model.md, issue #25).
+      naming: null,
+      intakeDate: null,
+      intakeAuthorId: null,
+      intakeNote: null,
+      handoverDate: command.handoverDate,
+      handoverAuthorId: command.author.telegramUserId,
+      handoverNote: command.handoverNote,
+      photoPath: command.photoPath,
+      createdAt: createdAtUtc,
+      deletedAt: null,
+      deletedBy: null,
+    };
+    const insertResult = tx.insert(receipts).values(receiptRow).run();
+    const receiptId = Number(insertResult.lastInsertRowid);
+
+    tx.insert(changeLog)
+      .values({
+        receiptId,
+        timestamp: createdAtUtc,
+        authorId: command.author.telegramUserId,
+        action: 'created',
+        field: null,
+        oldValue: null,
+        newValue: null,
+      })
+      .run();
+
+    tx.insert(outbox)
+      .values({
+        event: 'own_media_handed_over',
+        receiptId,
+        status: 'pending',
+        attempts: 0,
+        telegramMessageId: null,
+        createdAt: createdAtUtc,
+        sentAt: null,
+      })
+      .run();
+
+    return toReceiptCard({ ...receiptRow, id: receiptId });
+  });
+}
+
+/**
+ * Marks a «в наличии» card as handed over («отдача», issue #25) in one
+ * transaction: the card gains its handover date, author, and note; the
+ * change log gains a «handed_over» entry; the outbox gains a
+ * «handed_over» row for the chat notification.
+ *
+ * A partial handover changes nothing else — the note is the only place it
+ * is described (glossary: «Заметка отдачи»; decision #7).
+ *
+ * @param database The database to run the transaction on.
+ * @param command The validated handover command.
+ * @returns The updated receipt card.
+ * @throws HttpError 404 "receipt_not_found" when the card does not exist or
+ *   is softly deleted (a deleted card is not «в наличии»; decision #3);
+ *   409 "handover_already_marked" when the card already has a handover date
+ *   (decision #7); any database failure rolls the whole transaction back.
+ */
+export function handOverReceipt(database: AppDatabase, command: HandOverReceiptCommand): ReceiptCard {
+  const handoverTimestampUtc = new Date().toISOString();
+
+  return database.transaction((tx) => {
+    const existingReceipt = tx
+      .select()
+      .from(receipts)
+      .where(eq(receipts.id, command.receiptId))
+      .get();
+    if (existingReceipt === undefined || existingReceipt.deletedAt !== null) {
+      // Missing and hidden cards get the same answer as the card read:
+      // existence is not leaked (decision #3).
+      throw new HttpError(404, 'receipt_not_found', `Receipt ${command.receiptId} does not exist`);
+    }
+    if (existingReceipt.handoverDate !== null) {
+      // Handover is stamped once (decision #7); the schema-level backstop is
+      // the outbox UNIQUE (receipt_id, event), but rejecting here keeps the
+      // failure a structured error instead of a constraint violation.
+      throw new HttpError(
+        409,
+        'handover_already_marked',
+        `Receipt ${command.receiptId} is already handed over`,
+      );
+    }
+
+    tx.update(receipts)
+      .set({
+        handoverDate: command.handoverDate,
+        handoverAuthorId: command.author.telegramUserId,
+        handoverNote: command.handoverNote,
+      })
+      .where(eq(receipts.id, command.receiptId))
+      .run();
+
+    tx.insert(changeLog)
+      .values({
+        receiptId: command.receiptId,
+        timestamp: handoverTimestampUtc,
+        authorId: command.author.telegramUserId,
+        action: 'handed_over',
+        field: null,
+        oldValue: null,
+        newValue: null,
+      })
+      .run();
+
+    tx.insert(outbox)
+      .values({
+        event: 'handed_over',
+        receiptId: command.receiptId,
+        status: 'pending',
+        attempts: 0,
+        telegramMessageId: null,
+        createdAt: handoverTimestampUtc,
+        sentAt: null,
+      })
+      .run();
+
+    // The row existed at the top of the transaction and was updated inside
+    // it; the re-read cannot miss it.
+    const updatedReceipt = tx
+      .select()
+      .from(receipts)
+      .where(eq(receipts.id, command.receiptId))
+      .get()!;
+    return toReceiptCard(updatedReceipt);
   });
 }
 

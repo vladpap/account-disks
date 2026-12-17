@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { requireAuthenticatedMember, requireMember } from '../auth/middleware.js';
 import type { AppDatabase } from '../db/client.js';
 import { HttpError } from '../errors.js';
-import { createIntakeReceipt, getReceiptById } from '../domain/receipts.js';
+import { createIntakeReceipt, createOwnMediaReceipt, getReceiptById, handOverReceipt } from '../domain/receipts.js';
 import { todayInMoscow } from '../domain/dates.js';
 import {
   MAX_PHOTO_BYTES,
@@ -15,10 +15,12 @@ import {
 import type { IntakeProjectSelector } from '../domain/projects.js';
 
 /**
- * The receipt routes (issue #24): POST /api/receipts records an intake
+ * The receipt routes (issues #24–25): POST /api/receipts records an intake
  * («поступление») from the mini app's short form; GET /api/receipts/:id
- * reads one card back. Handover and the admin corrections arrive with
- * their own tickets.
+ * reads one card back; POST /api/receipts/:id/handover marks a «в наличии»
+ * card as handed over («отдача»); POST /api/receipts/own-media records
+ * «свои носители», which are born already handed over. The admin
+ * corrections arrive with their own tickets.
  */
 
 /** Multipart part name that carries the photo file. */
@@ -30,6 +32,29 @@ const REQUEST_FILE_TOO_LARGE_CODE = 'FST_REQ_FILE_TOO_LARGE';
 /** Path-params schema for the card read route. */
 const receiptIdParamsSchema = z.object({
   id: z.coerce.number().int().min(1),
+});
+
+/**
+ * Validation schema for the handover body. The note is the only input: a
+ * partial handover is described there and changes nothing else (decision
+ * #7). Unknown fields are ignored, like on the intake form.
+ */
+const handoverBodySchema = z.object({
+  handoverNote: z.string().optional(),
+});
+
+/**
+ * Validation schema for the own-media («свои носители») short form.
+ * Multipart delivers every field as a string, so ids and the quantity are
+ * coerced. The project is referenced by id only: own media picks from
+ * existing projects and never creates one on the spot (issue #25). There is
+ * no naming field — own media never fills naming (docs/data-model.md).
+ */
+const ownMediaFormSchema = z.object({
+  projectId: z.coerce.number().int().min(1),
+  mediaTypeId: z.coerce.number().int().min(1),
+  quantity: z.coerce.number().int().min(1),
+  handoverNote: z.string().optional(),
 });
 
 /**
@@ -66,8 +91,8 @@ function optionalTextToNullable(value: string | undefined): string | null {
   return trimmed === undefined || trimmed === '' ? null : trimmed;
 }
 
-/** A multipart request reduced to its text fields and the photo bytes. */
-interface IntakeMultipartForm {
+/** A multipart card form reduced to its text fields and the photo bytes. */
+interface CardMultipartForm {
   /** Text fields keyed by part name; unknown names are ignored. */
   fields: Record<string, string>;
   /** The photo part bytes, or null when no photo part was sent. */
@@ -80,7 +105,7 @@ function isRequestFileTooLargeError(error: unknown): boolean {
 }
 
 /**
- * Consumes a multipart intake request into text fields plus photo bytes.
+ * Consumes a multipart card request into text fields plus photo bytes.
  *
  * Every part is consumed as it arrives (an unconsumed file stream would
  * stall the parser). Exactly one photo part is allowed; a second one is a
@@ -92,7 +117,7 @@ function isRequestFileTooLargeError(error: unknown): boolean {
  * @throws HttpError 413 "photo_too_large" over the size limit;
  *   400 "validation_failed" for extra file parts or duplicate photos.
  */
-async function collectIntakeMultipartForm(request: FastifyRequest): Promise<IntakeMultipartForm> {
+async function collectCardMultipartForm(request: FastifyRequest): Promise<CardMultipartForm> {
   const fields: Record<string, string> = {};
   const photoBuffers: Buffer[] = [];
 
@@ -120,7 +145,7 @@ async function collectIntakeMultipartForm(request: FastifyRequest): Promise<Inta
   }
 
   if (photoBuffers.length > 1) {
-    throw new HttpError(400, 'validation_failed', 'The intake form carries exactly one photo');
+    throw new HttpError(400, 'validation_failed', 'The form carries exactly one photo');
   }
   return { fields, photoBytes: photoBuffers[0] ?? null };
 }
@@ -143,7 +168,7 @@ function toIntakeProjectSelector(form: ValidatedIntakeForm): IntakeProjectSelect
 }
 
 /**
- * Registers the receipt routes (issue #24).
+ * Registers the receipt routes (issues #24–25).
  *
  * POST /api/receipts records an intake from the short form: the project is
  * resolved or created on the spot, the photo is stored under the month/uuid
@@ -155,7 +180,17 @@ function toIntakeProjectSelector(form: ValidatedIntakeForm): IntakeProjectSelect
  * GET /api/receipts/:id reads one card back. Soft-deleted cards are hidden
  * from participants and shown to administrators (decision #3).
  *
- * Both routes require an authenticated member — participants and
+ * POST /api/receipts/:id/handover stamps a «в наличии» card with today's
+ * Moscow date and the authenticated member as handover author; the card
+ * update, change-log entry, and outbox row share one transaction.
+ *
+ * POST /api/receipts/own-media records «свои носители»: the project must
+ * already exist, the photo is optional, and the card is born already handed
+ * over (today's Moscow date, the authenticated member as author). The card,
+ * change-log entry, and «own_media_handed_over» outbox row share one
+ * transaction.
+ *
+ * All routes require an authenticated member — participants and
  * administrators alike.
  *
  * @param app The Fastify instance to register the routes on.
@@ -172,7 +207,7 @@ export function registerReceiptRoutes(
       throw new HttpError(415, 'unsupported_media_type', 'Receipt intake expects a multipart/form-data request');
     }
 
-    const { fields, photoBytes } = await collectIntakeMultipartForm(request);
+    const { fields, photoBytes } = await collectCardMultipartForm(request);
     const form = intakeFormSchema.parse(fields);
 
     if (photoBytes === null) {
@@ -225,5 +260,73 @@ export function registerReceiptRoutes(
       throw new HttpError(404, 'receipt_not_found', `Receipt ${id} does not exist`);
     }
     return reply.status(200).send(card);
+  });
+
+  app.post('/api/receipts/:id/handover', { preHandler: requireMember }, async (request, reply) => {
+    const { id } = receiptIdParamsSchema.parse(request.params);
+    const body = handoverBodySchema.parse(request.body ?? {});
+    // The business date and the author are set by the server, never taken
+    // from the form (issue #25).
+    const card = handOverReceipt(database, {
+      receiptId: id,
+      handoverDate: todayInMoscow(),
+      handoverNote: optionalTextToNullable(body.handoverNote),
+      author: requireAuthenticatedMember(request),
+    });
+    return reply.status(200).send(card);
+  });
+
+  app.post('/api/receipts/own-media', { preHandler: requireMember }, async (request, reply) => {
+    if (!request.isMultipart()) {
+      throw new HttpError(
+        415,
+        'unsupported_media_type',
+        'The own-media form expects a multipart/form-data request',
+      );
+    }
+
+    const { fields, photoBytes } = await collectCardMultipartForm(request);
+    const form = ownMediaFormSchema.parse(fields);
+
+    // One «now» per request: the business date stamps the card and selects
+    // the photo's year-month folder, the same rule as the intake route.
+    const handoverDate = todayInMoscow();
+
+    // The photo is optional for own media (decision #7): when absent the
+    // card stores no photo path.
+    let photoPath: string | null = null;
+    if (photoBytes !== null) {
+      const photoFormat = detectImageFormat(photoBytes);
+      if (photoFormat === null) {
+        throw new HttpError(400, 'photo_unsupported_type', 'Photo must be a jpeg or png image');
+      }
+      photoPath = buildPhotoRelativePath(handoverDate, photoFormat);
+      savePhotoFile(photoStorageDirectory, photoPath, photoBytes);
+    }
+
+    try {
+      const card = createOwnMediaReceipt(database, {
+        mediaTypeId: form.mediaTypeId,
+        quantity: form.quantity,
+        projectId: form.projectId,
+        handoverNote: optionalTextToNullable(form.handoverNote),
+        handoverDate,
+        photoPath,
+        author: requireAuthenticatedMember(request),
+      });
+      return reply.status(201).send(card);
+    } catch (error) {
+      // The transaction failed after the photo hit the disk: roll the file
+      // back so a rejected card leaves no orphan behind — the same cleanup
+      // rule as the intake route.
+      if (photoPath !== null) {
+        try {
+          removePhotoFile(photoStorageDirectory, photoPath);
+        } catch {
+          // Intentionally swallowed; see the intake route.
+        }
+      }
+      throw error;
+    }
   });
 }
