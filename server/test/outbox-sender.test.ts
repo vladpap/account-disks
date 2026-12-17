@@ -14,6 +14,7 @@
  * rows are seeded directly so each test pins one sender behaviour.
  */
 import path from 'node:path';
+import { Writable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import type { AppDatabase } from '../src/db/client.js';
@@ -25,6 +26,7 @@ import {
   type ReceiptKind,
 } from '../src/db/schema.js';
 import type { Clock } from '../src/telegram/clock.js';
+import { createAppLogger } from '../src/logging/logger.js';
 import {
   FIXTURE_TIMESTAMP,
   buildIntakeForm,
@@ -153,6 +155,37 @@ function readOutboxRow(database: AppDatabase, outboxId: number) {
   return row;
 }
 
+/** A writable stream that collects everything written to it. */
+class CollectingLogStream extends Writable {
+  readonly writtenText: string[] = [];
+
+  override _write(
+    chunk: Buffer | string,
+    _encoding: BufferEncoding,
+    callback: (error?: Error | null) => void,
+  ): void {
+    this.writtenText.push(chunk.toString());
+    callback();
+  }
+
+  /** All collected output as one string. */
+  allText(): string {
+    return this.writtenText.join('');
+  }
+}
+
+/**
+ * Creates a logger writing JSON lines into a collecting stream, so tests
+ * can assert the sender logged a send failure (issue #36).
+ *
+ * @returns The logger to inject and the stream that collects its output.
+ */
+function createCapturingLogger(): { logger: ReturnType<typeof createAppLogger>; stream: CollectingLogStream } {
+  const stream = new CollectingLogStream();
+  const logger = createAppLogger({ destination: stream, level: 'info' });
+  return { logger, stream };
+}
+
 describe('outbox sender (issue #36)', () => {
   it('delivers a pending intake row as exactly one photo message and marks it sent', async () => {
     await withHarness(
@@ -277,6 +310,119 @@ describe('outbox sender (issue #36)', () => {
         expect(sentRow.sentAt).toBe(FIXED_CLOCK_ISO);
       },
       { clock: FIXED_CLOCK },
+    );
+  });
+
+  it('delivers pending rows in created_at order, breaking ties by id', async () => {
+    await withHarness(
+      async (harness) => {
+        const references = seedSenderReferences(harness.database);
+        const earlierInstant = '2026-01-01T00:00:00.000Z';
+        const laterInstant = '2026-01-02T00:00:00.000Z';
+
+        // Insertion order deliberately differs from delivery order: the row
+        // with the LATEST created_at is inserted FIRST (lowest id). Delivery
+        // must follow created_at, not insertion order; the two rows sharing
+        // the earlier instant must then be ordered by their ids.
+        const insertedFirstLatest = insertPendingOutboxRow(harness.database, {
+          event: 'intake',
+          projectId: references.projectId,
+          mediaTypeId: references.diskTypeId,
+          photoPath: 'photos/2026-01/latest.jpg',
+          createdAt: laterInstant,
+        });
+        const insertedSecondEarlier = insertPendingOutboxRow(harness.database, {
+          event: 'handed_over',
+          projectId: references.projectId,
+          mediaTypeId: references.diskTypeId,
+          photoPath: 'photos/2026-01/earlier-low-id.jpg',
+          createdAt: earlierInstant,
+        });
+        const insertedThirdEarlier = insertPendingOutboxRow(harness.database, {
+          event: 'own_media_handed_over',
+          projectId: references.projectId,
+          mediaTypeId: references.dvdTypeId,
+          photoPath: 'photos/2026-01/earlier-high-id.jpg',
+          createdAt: earlierInstant,
+        });
+
+        await harness.app.outboxSender.runCycle();
+
+        // All three travel as photo messages, so the single recorded array
+        // shows the exact delivery order: the two earlier-instant rows first
+        // (by id), then the later one.
+        expect(harness.telegramClient.sentPhotoMessages.map((m) => m.photoPath)).toEqual([
+          path.join(harness.photoDirectory, 'photos/2026-01/earlier-low-id.jpg'),
+          path.join(harness.photoDirectory, 'photos/2026-01/earlier-high-id.jpg'),
+          path.join(harness.photoDirectory, 'photos/2026-01/latest.jpg'),
+        ]);
+        expect(readOutboxRow(harness.database, insertedFirstLatest.outboxId).status).toBe('sent');
+        expect(readOutboxRow(harness.database, insertedSecondEarlier.outboxId).status).toBe('sent');
+        expect(readOutboxRow(harness.database, insertedThirdEarlier.outboxId).status).toBe('sent');
+      },
+      { clock: FIXED_CLOCK },
+    );
+  });
+
+  it('does not re-send a row that is already sent on a second cycle', async () => {
+    await withHarness(
+      async (harness) => {
+        const references = seedSenderReferences(harness.database);
+        const { outboxId } = insertPendingOutboxRow(harness.database, {
+          event: 'intake',
+          projectId: references.projectId,
+          mediaTypeId: references.diskTypeId,
+          photoPath: 'photos/2026-12/once.jpg',
+        });
+
+        await harness.app.outboxSender.runCycle();
+        const afterFirst = readOutboxRow(harness.database, outboxId);
+        expect(harness.telegramClient.sentPhotoMessages).toHaveLength(1);
+
+        // A second drain finds no pending rows, so nothing is re-sent and
+        // the stored message id is untouched (old messages are never edited).
+        const secondSummary = await harness.app.outboxSender.runCycle();
+        expect(secondSummary.examinedCount).toBe(0);
+        expect(harness.telegramClient.sentPhotoMessages).toHaveLength(1);
+        const afterSecond = readOutboxRow(harness.database, outboxId);
+        expect(afterSecond.status).toBe('sent');
+        expect(afterSecond.telegramMessageId).toBe(afterFirst.telegramMessageId);
+        expect(afterSecond.sentAt).toBe(afterFirst.sentAt);
+      },
+      { clock: FIXED_CLOCK },
+    );
+  });
+
+  it('leaves a row pending and logs it when the send fails', async () => {
+    const { logger, stream } = createCapturingLogger();
+    await withHarness(
+      async (harness) => {
+        const references = seedSenderReferences(harness.database);
+        const { outboxId } = insertPendingOutboxRow(harness.database, {
+          event: 'intake',
+          projectId: references.projectId,
+          mediaTypeId: references.diskTypeId,
+          photoPath: 'photos/2026-12/flaky.jpg',
+        });
+
+        // The next send throws; the row must survive it (issue #36).
+        harness.telegramClient.failNextSend(new Error('network down'));
+
+        const summary = await harness.app.outboxSender.runCycle();
+
+        expect(summary.failedCount).toBe(1);
+        expect(summary.sentCount).toBe(0);
+        // Nothing was delivered, and the row is still pending for a retry.
+        expect(harness.telegramClient.sentPhotoMessages).toEqual([]);
+        expect(harness.telegramClient.sentTextMessages).toEqual([]);
+        const stillPending = readOutboxRow(harness.database, outboxId);
+        expect(stillPending.status).toBe('pending');
+        expect(stillPending.telegramMessageId).toBeNull();
+        expect(stillPending.sentAt).toBeNull();
+        // The failure was logged through the injected logger (decision #16).
+        expect(stream.allText()).toContain('Outbox send failed');
+      },
+      { clock: FIXED_CLOCK, logger },
     );
   });
 });
