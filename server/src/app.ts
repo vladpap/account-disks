@@ -6,6 +6,7 @@ import type { AppDatabase } from './db/client.js';
 import { MAX_PHOTO_BYTES } from './domain/photos.js';
 import { registerErrorHandling } from './error-handler.js';
 import { registerHealthRoute } from './routes/health.js';
+import { registerCurrentMemberRoute } from './routes/me.js';
 import { registerMediaTypeRoutes } from './routes/media-types.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerReceiptRoutes } from './routes/receipts.js';
@@ -84,6 +85,7 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
   app.decorate('clock', dependencies.clock);
   void app.register(multipart, { limits: { fileSize: MAX_PHOTO_BYTES } });
   registerHealthRoute(app);
+  registerCurrentMemberRoute(app);
   registerMediaTypeRoutes(app, dependencies.database);
   registerProjectRoutes(app, dependencies.database);
   registerReceiptRoutes(app, dependencies.database, dependencies.photoStorageDirectory);

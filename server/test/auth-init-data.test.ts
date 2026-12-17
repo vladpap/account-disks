@@ -9,20 +9,20 @@
  * parsing, HMAC verification, auth_date freshness, and the users upsert —
  * runs exactly as it does in production (decision #15: no real Telegram).
  *
- * The member the resolver produces is observed through a protected probe
- * route (the same pattern as test/auth.test.ts): it must be the participant
- * id plus the isAdmin flag the client needs to hide CRM admin pages (#20).
+ * The member the API returns is observed through GET /api/me, the route
+ * that answers every authenticated request with the participant id and the
+ * isAdmin flag — the role the CRM frontend needs to hide admin pages
+ * (issue #20).
  */
 import { Writable } from 'node:stream';
 import { eq } from 'drizzle-orm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createTelegramMemberResolver } from '../src/auth/telegram-member-resolver.js';
-import { requireMember } from '../src/auth/middleware.js';
 import { users } from '../src/db/schema.js';
 import { createAppLogger } from '../src/logging/logger.js';
 import { INIT_DATA_HEADER_NAME } from '../src/telegram/init-data.js';
 import { buildTestInitData, TEST_BOT_TOKEN } from './support/init-data-fixture.js';
-import { withHarness, type HarnessResolverContext, type TestHarness } from './support/harness.js';
+import { withHarness, type HarnessResolverContext } from './support/harness.js';
 
 /**
  * A fixed instant so auth_date freshness never depends on real time (issue
@@ -40,8 +40,11 @@ const STALE_AUTH_DATE_SECONDS = FIXED_NOW_SECONDS - 25 * 60 * 60;
 /** A participant id used by the tests; absent from every fresh database. */
 const PARTICIPANT_TELEGRAM_ID = 47110099;
 
-/** The administrator id seeded before a request that must resolve as admin. */
-const ADMINISTRATOR_TELEGRAM_ID = 47110098;
+/**
+ * The administrator id the first-administrator seed creates when the test
+ * stubs ADMIN_TELEGRAM_ID (src/db/seed.ts).
+ */
+const SEEDED_ADMIN_TELEGRAM_ID = 47110098;
 
 /** A writable stream that collects everything written to it, for log tests. */
 class CollectingStream extends Writable {
@@ -59,15 +62,6 @@ class CollectingStream extends Writable {
 }
 
 /**
- * Registers a probe route that reports the authenticated member, guarded by
- * requireMember, so tests observe the resolved member through the HTTP seam
- * (the same pattern as test/auth.test.ts).
- */
-function registerProtectedProbe(harness: TestHarness): void {
-  harness.app.get('/protected', { preHandler: requireMember }, (request) => request.member);
-}
-
-/**
  * The harness options that run the REAL initData resolver (issue #34): a
  * fixed clock and the production resolver over the harness database and the
  * test bot token.
@@ -79,10 +73,8 @@ const REAL_RESOLVER_OPTIONS = {
 };
 
 describe('initData member identification (issue #34)', () => {
-  it('upserts the participant and returns the member with id and isAdmin on valid initData', async () => {
+  it('upserts the participant and answers /api/me with id and isAdmin on valid initData', async () => {
     await withHarness(async (harness) => {
-      registerProtectedProbe(harness);
-
       const initData = buildTestInitData({
         user: { telegramUserId: PARTICIPANT_TELEGRAM_ID, firstName: 'Nika', username: 'nika_tester' },
         authDateSeconds: FRESH_AUTH_DATE_SECONDS,
@@ -90,11 +82,12 @@ describe('initData member identification (issue #34)', () => {
 
       const response = await harness.app.inject({
         method: 'GET',
-        url: '/protected',
+        url: '/api/me',
         headers: { [INIT_DATA_HEADER_NAME]: initData },
       });
 
       expect(response.statusCode).toBe(200);
+      // Exactly the two fields the client needs — nothing else.
       expect(response.json()).toEqual({ telegramUserId: PARTICIPANT_TELEGRAM_ID, isAdmin: false });
 
       // The participant is now in the users directory, attributed by id.
@@ -114,15 +107,13 @@ describe('initData member identification (issue #34)', () => {
 
   it('updates the stored name on re-entry without duplicating the row', async () => {
     await withHarness(async (harness) => {
-      registerProtectedProbe(harness);
-
       const firstEntry = buildTestInitData({
         user: { telegramUserId: PARTICIPANT_TELEGRAM_ID, firstName: 'Old Name' },
         authDateSeconds: FRESH_AUTH_DATE_SECONDS,
       });
       await harness.app.inject({
         method: 'GET',
-        url: '/protected',
+        url: '/api/me',
         headers: { [INIT_DATA_HEADER_NAME]: firstEntry },
       });
 
@@ -132,7 +123,7 @@ describe('initData member identification (issue #34)', () => {
       });
       const response = await harness.app.inject({
         method: 'GET',
-        url: '/protected',
+        url: '/api/me',
         headers: { [INIT_DATA_HEADER_NAME]: secondEntry },
       });
 
@@ -151,50 +142,50 @@ describe('initData member identification (issue #34)', () => {
     }, REAL_RESOLVER_OPTIONS);
   });
 
-  it('returns isAdmin true for a participant already flagged as administrator', async () => {
-    await withHarness(async (harness) => {
-      registerProtectedProbe(harness);
+  it('answers /api/me with isAdmin true for the administrator seeded from ADMIN_TELEGRAM_ID', async () => {
+    // The first-administrator seed (src/db/seed.ts) reads ADMIN_TELEGRAM_ID
+    // when the database opens, so stubbing the variable before the harness
+    // exercises the real seed path — not a hand-inserted row.
+    vi.stubEnv('ADMIN_TELEGRAM_ID', String(SEEDED_ADMIN_TELEGRAM_ID));
+    try {
+      await withHarness(async (harness) => {
+        const seededAdmin = harness.database
+          .select({ isAdmin: users.isAdmin })
+          .from(users)
+          .where(eq(users.telegramUserId, SEEDED_ADMIN_TELEGRAM_ID))
+          .get();
+        expect(seededAdmin?.isAdmin).toBe(true);
 
-      // Seed the administrator the way the first-administrator seed does.
-      harness.database
-        .insert(users)
-        .values({
-          telegramUserId: ADMINISTRATOR_TELEGRAM_ID,
-          firstName: 'Admin',
-          isAdmin: true,
-          createdAt: FIXED_NOW.toISOString(),
-        })
-        .run();
+        const initData = buildTestInitData({
+          user: { telegramUserId: SEEDED_ADMIN_TELEGRAM_ID, firstName: 'Seeded Admin' },
+          authDateSeconds: FRESH_AUTH_DATE_SECONDS,
+        });
 
-      const initData = buildTestInitData({
-        user: { telegramUserId: ADMINISTRATOR_TELEGRAM_ID, firstName: 'Admin' },
-        authDateSeconds: FRESH_AUTH_DATE_SECONDS,
-      });
+        const response = await harness.app.inject({
+          method: 'GET',
+          url: '/api/me',
+          headers: { [INIT_DATA_HEADER_NAME]: initData },
+        });
 
-      const response = await harness.app.inject({
-        method: 'GET',
-        url: '/protected',
-        headers: { [INIT_DATA_HEADER_NAME]: initData },
-      });
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toEqual({ telegramUserId: SEEDED_ADMIN_TELEGRAM_ID, isAdmin: true });
 
-      expect(response.statusCode).toBe(200);
-      expect(response.json()).toEqual({ telegramUserId: ADMINISTRATOR_TELEGRAM_ID, isAdmin: true });
-
-      // Re-entry must not demote the administrator: the admin list belongs
-      // to the web interface (decision #3), not to the sign-in path.
-      const storedUser = harness.database
-        .select({ isAdmin: users.isAdmin })
-        .from(users)
-        .where(eq(users.telegramUserId, ADMINISTRATOR_TELEGRAM_ID))
-        .get();
-      expect(storedUser?.isAdmin).toBe(true);
-    }, REAL_RESOLVER_OPTIONS);
+        // Re-entry must not demote the administrator: the admin list belongs
+        // to the web interface (decision #3), not to the sign-in path.
+        const storedUser = harness.database
+          .select({ isAdmin: users.isAdmin })
+          .from(users)
+          .where(eq(users.telegramUserId, SEEDED_ADMIN_TELEGRAM_ID))
+          .get();
+        expect(storedUser?.isAdmin).toBe(true);
+      }, REAL_RESOLVER_OPTIONS);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('rejects initData signed with a different bot token with a structured 401', async () => {
     await withHarness(async (harness) => {
-      registerProtectedProbe(harness);
-
       // Signed under a foreign token, so the hash must not verify.
       const forgedInitData = buildTestInitData({
         botToken: '9999999999:AForgedTokenThatMustNotAuthenticate',
@@ -204,7 +195,7 @@ describe('initData member identification (issue #34)', () => {
 
       const response = await harness.app.inject({
         method: 'GET',
-        url: '/protected',
+        url: '/api/me',
         headers: { [INIT_DATA_HEADER_NAME]: forgedInitData },
       });
 
@@ -224,8 +215,6 @@ describe('initData member identification (issue #34)', () => {
 
   it('rejects initData whose fields were tampered with after signing', async () => {
     await withHarness(async (harness) => {
-      registerProtectedProbe(harness);
-
       const validInitData = buildTestInitData({
         user: { telegramUserId: PARTICIPANT_TELEGRAM_ID, firstName: 'Nika' },
         authDateSeconds: FRESH_AUTH_DATE_SECONDS,
@@ -239,7 +228,7 @@ describe('initData member identification (issue #34)', () => {
 
       const response = await harness.app.inject({
         method: 'GET',
-        url: '/protected',
+        url: '/api/me',
         headers: { [INIT_DATA_HEADER_NAME]: tamperedInitData },
       });
 
@@ -251,8 +240,6 @@ describe('initData member identification (issue #34)', () => {
 
   it('rejects a stale auth_date with a structured 401 even when the signature is valid', async () => {
     await withHarness(async (harness) => {
-      registerProtectedProbe(harness);
-
       const staleInitData = buildTestInitData({
         user: { telegramUserId: PARTICIPANT_TELEGRAM_ID, firstName: 'Nika' },
         authDateSeconds: STALE_AUTH_DATE_SECONDS,
@@ -260,7 +247,7 @@ describe('initData member identification (issue #34)', () => {
 
       const response = await harness.app.inject({
         method: 'GET',
-        url: '/protected',
+        url: '/api/me',
         headers: { [INIT_DATA_HEADER_NAME]: staleInitData },
       });
 
@@ -277,11 +264,9 @@ describe('initData member identification (issue #34)', () => {
     }, REAL_RESOLVER_OPTIONS);
   });
 
-  it('treats a request without the initData header as unauthenticated', async () => {
+  it('answers 401 unauthenticated for a request without the initData header', async () => {
     await withHarness(async (harness) => {
-      registerProtectedProbe(harness);
-
-      const response = await harness.app.inject({ method: 'GET', url: '/protected' });
+      const response = await harness.app.inject({ method: 'GET', url: '/api/me' });
 
       expect(response.statusCode).toBe(401);
       const body = response.json() as { error: { code: string } };
@@ -290,9 +275,9 @@ describe('initData member identification (issue #34)', () => {
   });
 
   it('lets a valid initData through a real route guard so the action runs', async () => {
-    // The probe routes prove member resolution; this proves the resolved
-    // member satisfies the real requireMember guard, so an actual API action
-    // (issue #34: "the action is performed") runs under initData auth.
+    // /api/me proves the member shape; this proves the resolved member also
+    // satisfies other routes' requireMember guard, so genuine API actions
+    // (issue #34: "the action is performed") run under initData auth.
     await withHarness(async (harness) => {
       const initData = buildTestInitData({
         user: { telegramUserId: PARTICIPANT_TELEGRAM_ID, firstName: 'Nika' },
@@ -322,8 +307,6 @@ describe('initData member identification (issue #34)', () => {
 
     await withHarness(
       async (harness) => {
-        registerProtectedProbe(harness);
-
         const initData = buildTestInitData({
           user: { telegramUserId: PARTICIPANT_TELEGRAM_ID, firstName: 'Nika' },
           authDateSeconds: FRESH_AUTH_DATE_SECONDS,
@@ -331,7 +314,7 @@ describe('initData member identification (issue #34)', () => {
 
         await harness.app.inject({
           method: 'GET',
-          url: '/protected',
+          url: '/api/me',
           headers: { [INIT_DATA_HEADER_NAME]: initData },
         });
       },
@@ -341,7 +324,7 @@ describe('initData member identification (issue #34)', () => {
     const logText = stream.allText();
     // Sanity: request logging actually happened, so the absence assertions
     // below are not vacuously true.
-    expect(logText).toContain('/protected');
+    expect(logText).toContain('/api/me');
     expect(logText).not.toContain(TEST_BOT_TOKEN);
     expect(logText).not.toContain('auth_date=');
     expect(logText).not.toContain('hash=');
