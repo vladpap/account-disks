@@ -1,11 +1,14 @@
 /**
- * The project list route (issue #39): a read-only GET over projects with
- * the receipt count and thumbnail photo path the main screen shows.
+ * Project routes: the read-only list (issue #39) with the receipt count and
+ * thumbnail photo path the main screen shows, and the administrator-only
+ * rename (issue #30) that fixes a typo across the whole project.
  */
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 import { asc, isNull } from 'drizzle-orm';
-import { requireMember } from '../auth/middleware.js';
+import { requireAdmin, requireMember } from '../auth/middleware.js';
 import type { AppDatabase } from '../db/client.js';
+import { renameProject, type RenamedProject } from '../domain/projects.js';
 import { projects, receipts } from '../db/schema.js';
 
 /** One row of the project list (issue #39). */
@@ -29,7 +32,21 @@ export interface ProjectSummary {
 }
 
 /**
- * Registers the project list route (issue #39).
+ * Validation schema for the project rename body (issue #30). The name is
+ * required; the domain normalizes it (decision #7) and checks uniqueness.
+ * Unknown fields are ignored, like on every other route.
+ */
+const projectRenameBodySchema = z.object({
+  name: z.string().trim().min(1),
+});
+
+/** Path-params schema for the project rename route. */
+const projectIdParamsSchema = z.object({
+  id: z.coerce.number().int().min(1),
+});
+
+/**
+ * Registers the project routes (issues #30, #39).
  *
  * GET /api/projects answers with every project, ordered by name, carrying
  * the receipt count and the thumbnail photo path the main screen shows.
@@ -46,11 +63,11 @@ export interface ProjectSummary {
  * own id. At the system's scale (one VPS, a handful of users) reading the
  * visible receipts once is cheaper to reason about than clever SQL.
  *
- * Creating and renaming projects belong to other tickets; this route is
- * read-only. Reading requires an authenticated member — participants and
- * administrators alike.
+ * Reading requires an authenticated member — participants and
+ * administrators alike. Renaming is administrator-only work (issue #30)
+ * and lives below; creating projects stays a side effect of intake.
  *
- * @param app The Fastify instance to register the route on.
+ * @param app The Fastify instance to register the routes on.
  * @param database The Drizzle instance to query.
  */
 export function registerProjectRoutes(app: FastifyInstance, database: AppDatabase): void {
@@ -92,4 +109,21 @@ export function registerProjectRoutes(app: FastifyInstance, database: AppDatabas
       };
     });
   });
+
+  // PATCH /api/projects/:id renames a project (issue #30): administrator-
+  // only, so the route composes the requireAdmin guard (403 "forbidden" for
+  // participants, 401 "unauthenticated" without an identity). The rename
+  // cascades to every card of the project through the project_id reference
+  // and is not written to the journal — the change log covers cards only
+  // (glossary: «Журнал изменений»).
+  app.patch(
+    '/api/projects/:id',
+    { preHandler: requireAdmin },
+    async (request, reply): Promise<RenamedProject> => {
+      const { id } = projectIdParamsSchema.parse(request.params);
+      const { name } = projectRenameBodySchema.parse(request.body ?? {});
+      const renamedProject = renameProject(database, { projectId: id, name });
+      return reply.status(200).send(renamedProject);
+    },
+  );
 }
