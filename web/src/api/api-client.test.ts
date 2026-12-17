@@ -131,3 +131,43 @@ describe('createApiClient', () => {
     expect((error as ApiError).code).toBe('http_error');
   });
 });
+
+/**
+ * Photo bytes (issue #70, needed by ticket #41 thumbnails) travel
+ * through the same session seam: an <img src> cannot carry the
+ * x-telegram-init-data header, so the client fetches the bytes itself
+ * and the screen renders them from an object URL. requestBlob is that
+ * seam — same header contract, same error envelope, binary body.
+ */
+describe('createApiClient requestBlob', () => {
+  it('attaches the initData header and returns the response bytes as a Blob', async () => {
+    const photoBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]); // a PNG signature, as bytes
+    const { fetchImpl, requests } = createRecordingFetch(
+      () => new Response(photoBytes, { status: 200, headers: { 'content-type': 'image/png' } }),
+    );
+    const client = createApiClient(INIT_DATA, fetchImpl);
+
+    const blob = await client.requestBlob('/api/photos/2026-12/3f2b8c1a.jpg');
+
+    expect(requests).toHaveLength(1);
+    const headers = new Headers(requests[0]?.init?.headers);
+    expect(headers.get('x-telegram-init-data')).toBe(INIT_DATA);
+    expect(blob).toBeInstanceOf(Blob);
+    expect(blob.type).toBe('image/png');
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(photoBytes);
+  });
+
+  it('throws an ApiError carrying the status and code from the error envelope', async () => {
+    const { fetchImpl } = createRecordingFetch(() =>
+      jsonResponse(404, { error: { code: 'photo_not_found', message: 'No photo is stored' } }),
+    );
+    const client = createApiClient(INIT_DATA, fetchImpl);
+
+    const error = await client.requestBlob('/api/photos/2026-12/missing.jpg').catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ApiError);
+    const apiError = error as ApiError;
+    expect(apiError.status).toBe(404);
+    expect(apiError.code).toBe('photo_not_found');
+  });
+});

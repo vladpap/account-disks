@@ -1,0 +1,83 @@
+/**
+ * The «В наличии / Отдан заказчику» segment of the main screen
+ * (ticket #41, spec #19).
+ *
+ * Statuses are derived from dates, never stored (docs/data-model.md):
+ * the server has no segment filter by design, so the client derives
+ * each card's state and reshapes the project list from it. The
+ * derivations here are the server's own:
+ *
+ * - «в наличии» (GLOSSARY.md): an intake with an intake date and no
+ *   handover date — the same condition getInStockCounter uses, so the
+ *   segment and the pinned summary line never disagree;
+ * - «отдан заказчику»: a card with a handover date. Own_media cards
+ *   are born handed over (their handover is recorded as a one-off
+ *   card), so they qualify their project for this segment only.
+ *
+ * A project qualifies for a segment when it has at least one card in
+ * that state; projects without such a card are hidden from the segment
+ * (the prototype's rule: «projects with zero cards in the current
+ * segment are hidden from the list»). Soft-deleted cards never
+ * qualify a project — they are hidden from participants and excluded
+ * from the counter, so they must not leak into the segment either.
+ */
+
+import type { ProjectSummary, ReceiptListItem } from '../api/types.js';
+
+/**
+ * The segment values of the control. The visible labels are the
+ * GLOSSARY.md terms «В наличии» / «Отдан заказчику» — the prototype's
+ * «в работе / архив» vocabulary is forbidden (spec #19).
+ */
+export type SegmentValue = 'in-stock' | 'handed-over';
+
+/**
+ * Whether a card is «в наличии»: it has an intake date and no handover
+ * date (the glossary definition; own_media cards are never in stock).
+ *
+ * @param receipt The card to classify.
+ * @returns True when the card belongs to the «В наличии» segment.
+ */
+export function isReceiptInStock(receipt: ReceiptListItem): boolean {
+  return receipt.intakeDate !== null && receipt.handoverDate === null;
+}
+
+/**
+ * Whether a card is «отдан заказчику»: it has a handover date. Own
+ * media cards are born handed over, so they count here.
+ *
+ * @param receipt The card to classify.
+ * @returns True when the card belongs to the «Отдан заказчику» segment.
+ */
+export function isReceiptHandedOver(receipt: ReceiptListItem): boolean {
+  return receipt.handoverDate !== null;
+}
+
+/**
+ * Filters the project list down to the projects that qualify for the
+ * current segment: those with at least one non-deleted card in the
+ * segment's state.
+ *
+ * @param projects The project list (server order: name ASC).
+ * @param receipts All visible cards (GET /api/receipts, newest first).
+ * @param segment The selected segment value.
+ * @returns The qualifying projects, keeping the server order.
+ */
+export function filterProjectsBySegment(
+  projects: ProjectSummary[],
+  receipts: ReceiptListItem[],
+  segment: SegmentValue,
+): ProjectSummary[] {
+  const projectIdsQualifying = new Set<number>();
+  for (const receipt of receipts) {
+    if (receipt.deletedAt !== null) {
+      continue; // Deleted cards qualify nothing (the counter excludes them too).
+    }
+    const isInSegment =
+      segment === 'in-stock' ? isReceiptInStock(receipt) : isReceiptHandedOver(receipt);
+    if (isInSegment) {
+      projectIdsQualifying.add(receipt.projectId);
+    }
+  }
+  return projects.filter((project) => projectIdsQualifying.has(project.id));
+}

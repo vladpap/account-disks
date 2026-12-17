@@ -1,0 +1,84 @@
+/**
+ * Client mirrors of the server API payload shapes the mini app reads
+ * (spec #19, backend-core API).
+ *
+ * Validation stays on the server (zod schemas inside the route files,
+ * spec #19 Implementation Decisions); these types only name the fields
+ * the client consumes, mirroring the server interfaces one by one so a
+ * field rename breaks the build here instead of at runtime:
+ *
+ * - ProjectSummary ← server/src/routes/projects.ts (ProjectSummary)
+ * - ReceiptListItem ← server/src/routes/receipts.ts (ReceiptCard + deletedAt)
+ * - InStockCounter, ReceiptListResponse ← server/src/routes/receipts.ts
+ *
+ * Business dates ('YYYY-MM-DD', Europe/Moscow) and the UTC ISO 8601
+ * createdAt timestamp are typed as string on purpose: the calendar
+ * meaning lives in formatBusinessDate, not in the type system.
+ */
+
+/** One project row of GET /api/projects, ordered by name ASC. */
+export interface ProjectSummary {
+  /** Technical key; never shown as a media number (decision #2). */
+  readonly id: number;
+  /** The unique film name (GLOSSARY.md «Проект»). */
+  readonly name: string;
+  /** Intake-kind, non-deleted card count of the project; «свои носители» do not count. */
+  readonly receiptsCount: number;
+  /**
+   * Relative storage path of the newest photo of any card of the
+   * project, or null when no card has one. Served from
+   * GET /api/photos/... — see photo-url.ts.
+   */
+  readonly photoPath: string | null;
+}
+
+/** The card kind, fixed at creation (server/src/domain/receipts.ts). */
+export type ReceiptKind = 'intake' | 'own_media';
+
+/**
+ * One card row of GET /api/receipts (newest first). Participants never
+ * receive deleted cards; administrators see them with deletedAt set.
+ */
+export interface ReceiptListItem {
+  readonly id: number;
+  readonly kind: ReceiptKind;
+  /** Reference into GET /api/media-types (the справочник). */
+  readonly mediaTypeId: number;
+  /** Quantity of носители in the batch; always ≥ 1. */
+  readonly quantity: number;
+  readonly projectId: number;
+  /** Free text with customer-signed media names; always null for own_media. */
+  readonly naming: string | null;
+  /** Business date of the intake; null only for own_media. */
+  readonly intakeDate: string | null;
+  /** Telegram user id of the intake author; null only for own_media. */
+  readonly intakeAuthorId: number | null;
+  /** «заметка поступления». */
+  readonly intakeNote: string | null;
+  /** Business date of the handover; null while «в наличии». */
+  readonly handoverDate: string | null;
+  readonly handoverAuthorId: number | null;
+  /** «заметка отдачи»; partial handover is described here. */
+  readonly handoverNote: string | null;
+  readonly photoPath: string | null;
+  /** Technical creation timestamp, UTC ISO 8601 — not a business date. */
+  readonly createdAt: string;
+  /** Soft-delete stamp; non-null only for administrator viewers. */
+  readonly deletedAt: string | null;
+}
+
+/**
+ * The «в наличии» summary of the whole registry (decision #5). It is
+ * always filter-independent: N counts cards with an intake date and no
+ * handover date, M counts their distinct projects.
+ */
+export interface InStockCounter {
+  readonly receiptsInStock: number;
+  readonly projectsInStock: number;
+}
+
+/** The response body of GET /api/receipts. */
+export interface ReceiptListResponse {
+  readonly receipts: ReceiptListItem[];
+  readonly counter: InStockCounter;
+}

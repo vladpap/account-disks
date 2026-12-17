@@ -1,15 +1,15 @@
-import { useMemo, useState, type CSSProperties } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { useLocation } from 'react-router-dom';
 import { VStack } from '@astryxdesign/core/Layout';
 import { Button } from '@astryxdesign/core/Button';
-import { createApiClient } from '../api/api-client.js';
+import type { ApiClient } from '../api/api-client.js';
 import { IntakeSheet } from '../intake/intake-sheet.js';
 import { parseProjectIdFromPath } from '../intake/current-project.js';
 import { OwnMediaSheet } from '../own-media/own-media-sheet.js';
 
 /**
- * Action overlays of the mini app frame (issues #40 and #45, spec #19
- * variant B).
+ * Action overlays of the mini app frame (issues #40, #45 and #46, spec
+ * #19 variant B).
  *
  * Variant B has no bottom tab bar: the floating ACTION PANEL with the
  * two buttons «Поступление» and «Свои носители» (решение #4) opens the
@@ -43,24 +43,23 @@ const overlayStyles: Record<string, CSSProperties> = {
 /** Props of the action overlays. */
 export interface ActionOverlaysProps {
   /**
-   * The Telegram WebApp initData read at bootstrap; the API client the
-   * intake form submits through attaches it to every request.
+   * The session API client created by the auth gate (ticket #41); the
+   * intake form submits through it, attaching the session header to
+   * every request like every other API call of the launch.
    */
-  initData: string;
+  apiClient: ApiClient;
 }
 
 /**
  * The floating action panel and the two action bottom sheets.
  *
- * @param props The initData the session API client is built from.
+ * @param props The session API client the intake form submits through.
  * @returns The fixed panel (bottom-right, two elevated buttons) and the
  *   controlled sheets; sheet state lives here as overlay state, beside
  *   the router, over whichever screen is current.
  */
-export function ActionOverlays({ initData }: ActionOverlaysProps) {
+export function ActionOverlays({ apiClient }: ActionOverlaysProps) {
   const [openSheet, setOpenSheet] = useState<ActionSheetName | null>(null);
-  // One client per session: the frame's single request seam (api-client).
-  const apiClient = useMemo(() => createApiClient(initData), [initData]);
   // The sheet lives beside the router, so it reads the open project from
   // the location path (story 16); the main screen has none.
   const location = useLocation();

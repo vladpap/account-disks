@@ -23,4 +23,8 @@ export const screenFrameStyles: Record<string, CSSProperties> = {
     overflowY: 'auto',
     minHeight: 0,
   },
+  /** A padded container inside the rows area (loading skeletons, error banner). */
+  paddedRegion: {
+    padding: 'var(--spacing-3)',
+  },
 };
