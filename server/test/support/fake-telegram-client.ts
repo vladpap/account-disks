@@ -6,8 +6,10 @@
  * Telegram (decision #15). The fake records every call so tests can assert
  * on behaviour, and exposes the knobs the later tickets need:
  * - issue #35 (membership enforcement): setMembershipResult;
- * - issues #36/#37 (outbox sender): sentPhotoMessages plus failNextSend
- *   for 429 and failure retries.
+ * - issue #36 (outbox sender): sentPhotoMessages and sentTextMessages
+ *   recording what the sender delivered;
+ * - issues #36/#37 (outbox sender): failNextSend for 429 and failure
+ *   retries.
  */
 import type {
   GroupPhotoMessage,
@@ -30,6 +32,11 @@ export interface RecordedPhotoMessage {
 export interface FakeTelegramClient extends TelegramClient {
   /** Every photo message sent so far, in call order. */
   readonly sentPhotoMessages: RecordedPhotoMessage[];
+  /**
+   * Caption of every caption-only message sent so far, in call order
+   * (issue #36): own-media events without a photo travel as text.
+   */
+  readonly sentTextMessages: string[];
   /** Every user id whose group-chat membership was checked, in call order. */
   readonly membershipChecks: number[];
   /**
@@ -42,7 +49,8 @@ export interface FakeTelegramClient extends TelegramClient {
    * Makes the next send throw the given error instead of succeeding;
    * used to exercise 429 retries and failure handling (issue #37).
    *
-   * @param error The error the next sendPhotoMessage call throws.
+   * @param error The error the next sendPhotoMessage or sendTextMessage
+   *   call throws.
    */
   failNextSend(error: Error): void;
 }
@@ -55,6 +63,7 @@ export interface FakeTelegramClient extends TelegramClient {
  */
 export function createFakeTelegramClient(): FakeTelegramClient {
   const sentPhotoMessages: RecordedPhotoMessage[] = [];
+  const sentTextMessages: string[] = [];
   const membershipChecks: number[] = [];
   let membershipResult = true;
   let queuedSendError: Error | null = null;
@@ -62,6 +71,7 @@ export function createFakeTelegramClient(): FakeTelegramClient {
 
   return {
     sentPhotoMessages,
+    sentTextMessages,
     membershipChecks,
     setMembershipResult(isMember: boolean): void {
       membershipResult = isMember;
@@ -80,6 +90,17 @@ export function createFakeTelegramClient(): FakeTelegramClient {
         throw errorToSend;
       }
       sentPhotoMessages.push({ photoPath: message.photoPath, caption: message.caption });
+      const messageId = nextMessageId;
+      nextMessageId += 1;
+      return { messageId };
+    },
+    async sendTextMessage(caption: string): Promise<SentTelegramMessage> {
+      if (queuedSendError !== null) {
+        const errorToSend = queuedSendError;
+        queuedSendError = null;
+        throw errorToSend;
+      }
+      sentTextMessages.push(caption);
       const messageId = nextMessageId;
       nextMessageId += 1;
       return { messageId };

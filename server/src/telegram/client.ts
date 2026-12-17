@@ -113,4 +113,19 @@ export interface TelegramClient {
    * @throws TelegramClientError for any other API or network failure.
    */
   sendPhotoMessage(message: GroupPhotoMessage): Promise<SentTelegramMessage>;
+
+  /**
+   * Sends one caption-only message to the group chat (issue #36).
+   *
+   * Own-media («свои носители») receipts may carry no photo (issue #25),
+   * yet decision #5 still requires exactly one message per event, so the
+   * outbox sender delivers photo-less events through this operation.
+   *
+   * @param caption The single caption line describing the event.
+   * @returns The sent message's Telegram id, for outbox.telegram_message_id.
+   * @throws TelegramRateLimitedError when Telegram reports 429; the outbox
+   *   sender waits `retryAfterSeconds` and retries (issue #37).
+   * @throws TelegramClientError for any other API or network failure.
+   */
+  sendTextMessage(caption: string): Promise<SentTelegramMessage>;
 }
