@@ -11,6 +11,7 @@ import { Button } from '@astryxdesign/core/Button';
 import { Heading, Text } from '@astryxdesign/core/Text';
 import { Icon } from '@astryxdesign/core/Icon';
 import { List, ListItem } from '@astryxdesign/core/List';
+import type { ApiClient } from '../api/api-client.js';
 import { ADMIN_NAV_ITEMS, ADMIN_SECTION_ROOT_PATH } from './admin-nav.js';
 
 /**
@@ -34,7 +35,24 @@ import { ADMIN_NAV_ITEMS, ADMIN_SECTION_ROOT_PATH } from './admin-nav.js';
  * the moment its ticket registers the screen — no landing change
  * needed.
  */
-export function AdminSection() {
+
+/** Props of the admin section frame. */
+export interface AdminSectionProps {
+  /**
+   * The session API client (initData header attached); created once by
+   * the auth gate. It is consumed by the CRM screens registered in this
+   * frame (issues #49–#57); the section landing does not use it yet.
+   */
+  apiClient: ApiClient;
+}
+
+/**
+ * Renders the routes of the admin section.
+ *
+ * @param props The session API client for the CRM screens.
+ * @returns The routed section (landing plus the registered screens).
+ */
+export function AdminSection({ apiClient }: AdminSectionProps) {
   return (
     <Routes>
       <Route index element={<AdminLandingScreen />} />

@@ -64,7 +64,7 @@ export function AppShell({ apiClient, member }: AppShellProps) {
         <Route path="/project/:projectId" element={<ProjectScreen apiClient={apiClient} />} />
         <Route
           path={`${ADMIN_SECTION_ROOT_PATH}/*`}
-          element={opensAdminSection ? <AdminSection /> : <Navigate to="/" replace />}
+          element={opensAdminSection ? <AdminSection apiClient={apiClient} /> : <Navigate to="/" replace />}
         />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
