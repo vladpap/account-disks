@@ -39,7 +39,7 @@ describe('mapSystemStatusFailureToMessage', () => {
     const failure = new ApiError(500, 'internal_error', 'Unexpected failure');
 
     expect(mapSystemStatusFailureToMessage(failure)).toBe(
-      'Не удалось загрузить статус уведомлений — повторите попытку',
+      'Не удалось загрузить системный статус — повторите попытку',
     );
   });
 
