@@ -1,0 +1,109 @@
+/**
+ * The mini app's API client (issue #40): the single seam every request
+ * to the server goes through.
+ *
+ * The server verifies the Telegram session per request through the
+ * x-telegram-init-data header (constant INIT_DATA_HEADER_NAME in
+ * server/src/telegram/init-data.ts — the same name is mirrored here, and
+ * the server redacts it from request logs). The client attaches the
+ * header to EVERY request; the initData itself is a session credential:
+ * it is never logged, echoed, or put into a URL.
+ *
+ * Failures surface as ApiError with the HTTP status and the machine-
+ * readable code from the server's error envelope ({ error: { code,
+ * message } }, server/src/error-handler.ts). The envelope's English
+ * message is for developers only — the UI maps codes to Russian text
+ * (see the auth screens and story 25).
+ */
+
+/**
+ * Header carrying the Telegram initData on every API request; mirrors
+ * INIT_DATA_HEADER_NAME in server/src/telegram/init-data.ts.
+ */
+export const INIT_DATA_HEADER_NAME = 'x-telegram-init-data';
+
+/** An API failure with the HTTP status and the envelope's error code. */
+export class ApiError extends Error {
+  /** HTTP status of the failed response. */
+  readonly status: number;
+  /** Machine-readable code from the error envelope ('http_error' fallback). */
+  readonly code: string;
+
+  /**
+   * @param status HTTP status of the failed response.
+   * @param code Error code; the envelope's code, or 'http_error' when the
+   *   body was not the structured envelope.
+   * @param message The envelope's English message (developer-facing only).
+   */
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/** The request interface the app screens use; the client implements it. */
+export interface ApiClient {
+  /**
+   * Performs one API request with the session header attached.
+   *
+   * @param path Request path, e.g. '/api/me' (same-origin).
+   * @param init Standard fetch options (method, body, ...); headers are
+   *   merged with the session header, never replaced by it.
+   * @returns The parsed JSON body.
+   * @throws ApiError When the response status is not ok.
+   */
+  request<T>(path: string, init?: RequestInit): Promise<T>;
+}
+
+/**
+ * Builds the API client for one session.
+ *
+ * @param initData The Telegram WebApp initData (window.Telegram.WebApp.initData).
+ * @param fetchImpl Fetch implementation; injected so tests run on a
+ *   recording fake (decision #15: no test reaches real Telegram).
+ * @returns The client that attaches the session header to every request.
+ */
+export function createApiClient(
+  initData: string,
+  fetchImpl: typeof fetch = globalThis.fetch,
+): ApiClient {
+  return {
+    async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+      const headers = new Headers(init.headers);
+      headers.set(INIT_DATA_HEADER_NAME, initData);
+      const response = await fetchImpl(path, { ...init, headers });
+      if (!response.ok) {
+        throw await toApiError(response);
+      }
+      return (await response.json()) as T;
+    },
+  };
+}
+
+/**
+ * Turns a failed response into an ApiError from the server's error
+ * envelope; a body that is not the envelope (a proxy HTML page, an empty
+ * body) falls back to the 'http_error' code with the HTTP status kept.
+ *
+ * @param response The failed fetch response.
+ * @returns The ApiError to throw.
+ */
+async function toApiError(response: Response): Promise<ApiError> {
+  let code = 'http_error';
+  let message = '';
+  try {
+    const body: unknown = await response.json();
+    const envelope = (body as { error?: { code?: unknown; message?: unknown } } | null)?.error;
+    if (typeof envelope?.code === 'string') {
+      code = envelope.code;
+    }
+    if (typeof envelope?.message === 'string') {
+      message = envelope.message;
+    }
+  } catch {
+    // The body was not JSON; the fallback code stands.
+  }
+  return new ApiError(response.status, code, message);
+}
