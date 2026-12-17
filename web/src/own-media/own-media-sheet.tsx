@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BottomSheet } from '@astryxdesign/core/BottomSheet';
+import { useCallback, useMemo, useState } from 'react';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { FileInput } from '@astryxdesign/core/FileInput';
@@ -10,16 +9,24 @@ import { TextInput } from '@astryxdesign/core/TextInput';
 import { Heading, Text } from '@astryxdesign/core/Text';
 import { Thumbnail } from '@astryxdesign/core/Thumbnail';
 import { useToast } from '@astryxdesign/core/Toast';
-import { ApiError, type ApiClient } from '../api/api-client.js';
-import { dataRefreshBus } from '../data/refresh-bus.js';
+import type { ApiClient } from '../api/api-client.js';
 import {
-  MAX_PHOTO_BYTES,
   PHOTO_FIELD_NAME,
-  detectImageFormat,
   ownMediaFormSchema,
-  readPhotoHeader,
 } from './own-media-schema.js';
 import { mapOwnMediaFailureToMessage, messageForOwnMediaValidationDetail } from './own-media-errors.js';
+import {
+  confirmSuccessfulSave,
+  collectValidationFieldStatuses,
+  mediaTypeSelectorOptions,
+  projectSelectorOptions,
+  type FieldStatus,
+  type FieldStatuses,
+} from '../forms/form-data.js';
+import { PhotoCaptureInput, ReferenceDataErrorBanner } from '../forms/form-fields.js';
+import { FormBottomSheet } from '../forms/form-sheet.js';
+import { usePhotoSelection } from '../forms/use-photo-selection.js';
+import { useReferenceData } from '../forms/use-reference-data.js';
 
 /**
  * The own-media bottom sheet (issue #46, story 24).
@@ -29,6 +36,12 @@ import { mapOwnMediaFailureToMessage, messageForOwnMediaValidationDetail } from 
  * (spec #19 variant B). The card is born «отдан заказчику»: the server
  * stamps handoverDate and the author, while intakeDate and naming stay
  * null (server/src/domain/receipts.ts createOwnMediaReceipt).
+ *
+ * The sheet frame (FormBottomSheet: purpose="form", height="tall",
+ * fresh draft per opening) and the shared form mechanics (reference
+ * data, photo selection, validation cascade, save confirmation) live in
+ * web/src/forms; this sheet keeps the own-media field set and its
+ * endpoint.
  *
  * The form is SHORT in fields, not in height:
  * - media type: chosen from the справочник (GET /api/media-types);
@@ -52,10 +65,9 @@ import { mapOwnMediaFailureToMessage, messageForOwnMediaValidationDetail } from 
  * keyboard). purpose="form" protects the entered data: Escape only,
  * scrim clicks and swipes blocked.
  *
- * Photo mechanism: the intake sheet's (#45), reused — a «Сделать
- * снимок» button fires a hidden native file input with
- * capture="environment" (the codebase's one documented raw <input>
- * exception; Astryx FileInput does not expose the capture attribute),
+ * Photo mechanism: the intake sheet's (#45), reused through the shared
+ * forms module — a «Сделать снимок» button fires the hidden native
+ * camera input (the codebase's one documented raw <input> exception),
  * upload uses the Astryx FileInput itself, and the chosen photo is
  * validated by size (≤ 10 MB) and file signature (jpeg/png only) before
  * it is accepted, previewed through Thumbnail.
@@ -88,52 +100,21 @@ interface OwnMediaFormProps {
   onSaved: () => void;
 }
 
-/** The справочник entry shape of GET /api/media-types. */
-interface MediaTypeSummary {
-  id: number;
-  name: string;
-}
+/** The inline error states of one own-media form render. */
+type OwnMediaFieldStatuses = FieldStatuses<'project' | 'mediaType' | 'quantity' | 'photo'>;
 
-/** The project shape of GET /api/projects (only the fields the form uses). */
-interface ProjectSummary {
-  id: number;
-  name: string;
-}
-
-/** The confirmation toast body (story 27): the save only, never chat. */
-const SAVED_TOAST_BODY = 'Запись сохранена';
-
-/** The data-loading failure banner title. */
-const REFERENCE_DATA_FAILURE_TITLE = 'Не удалось загрузить данные формы';
-
-/** A single field's inline error state (Astryx status shape). */
-interface FieldStatus {
-  type: 'error';
-  message: string;
-}
-
-/** The inline error states of one form render. */
-type FieldStatuses = Partial<Record<'project' | 'mediaType' | 'quantity' | 'photo', FieldStatus>>;
-
-/** The reference lists the form needs before it can be filled. */
-interface ReferenceData {
-  mediaTypes: MediaTypeSummary[];
-  projects: ProjectSummary[];
-}
-
-/** The photo rule messages reuse the error mapping; build them once. */
-function serverRuleMessage(status: number, code: string): string {
-  return mapOwnMediaFailureToMessage(new ApiError(status, code, ''));
-}
+/** Maps the zod issue paths to the own-media form's field names. */
+const FIELD_KEY_BY_VALIDATION_PATH: Readonly<
+  Record<string, 'mediaType' | 'project' | 'quantity'>
+> = {
+  mediaTypeId: 'mediaType',
+  projectId: 'project',
+  quantity: 'quantity',
+};
 
 /**
- * The own-media bottom sheet: purpose="form", height="tall", over the
+ * The own-media bottom sheet: the shared FormBottomSheet frame over the
  * current screen.
- *
- * The sheet keeps its children mounted while closed, so every opening
- * must start from a fresh draft: the form remounts with a new key the
- * moment the sheet opens (a render-phase state adjustment, so the fresh
- * form is what the opening animation shows).
  *
  * @param props The API client, open state, and the open project's id.
  * @returns The controlled own-media sheet.
@@ -144,34 +125,16 @@ export function OwnMediaSheet({
   onOpenChange,
   currentProjectId,
 }: OwnMediaSheetProps) {
-  const [wasOpen, setWasOpen] = useState(isOpen);
-  const [formKey, setFormKey] = useState(0);
-  if (isOpen && !wasOpen) {
-    setWasOpen(true);
-    setFormKey((key) => key + 1);
-  }
-  if (!isOpen && wasOpen) {
-    setWasOpen(false);
-  }
-
   return (
-    <BottomSheet
-      isOpen={isOpen}
-      onOpenChange={onOpenChange}
-      label="Свои носители"
-      purpose="form"
-      height="tall"
-      padding={4}
-    >
+    <FormBottomSheet isOpen={isOpen} onOpenChange={onOpenChange} label="Свои носители">
       {isOpen ? (
         <OwnMediaForm
-          key={formKey}
           apiClient={apiClient}
           currentProjectId={currentProjectId}
           onSaved={() => onOpenChange(false)}
         />
       ) : null}
-    </BottomSheet>
+    </FormBottomSheet>
   );
 }
 
@@ -186,9 +149,12 @@ export function OwnMediaSheet({
 function OwnMediaForm({ apiClient, currentProjectId, onSaved }: OwnMediaFormProps) {
   const showToast = useToast();
 
-  const [referenceData, setReferenceData] = useState<ReferenceData | null>(null);
-  const [referenceDataError, setReferenceDataError] = useState<string | null>(null);
-  const [isLoadingReferenceData, setIsLoadingReferenceData] = useState(true);
+  const {
+    referenceData,
+    referenceDataError,
+    isLoadingReferenceData,
+    reloadReferenceData,
+  } = useReferenceData(apiClient, mapOwnMediaFailureToMessage);
 
   // Opening from the open project screen pre-fills the project, mirroring
   // the intake sheet (story 16): own media still picks from existing
@@ -200,85 +166,19 @@ function OwnMediaForm({ apiClient, currentProjectId, onSaved }: OwnMediaFormProp
   const [quantity, setQuantity] = useState('1');
   const [handoverNote, setHandoverNote] = useState('');
 
-  const [photo, setPhoto] = useState<File | null>(null);
-  const [fieldStatuses, setFieldStatuses] = useState<FieldStatuses>({});
+  const [fieldStatuses, setFieldStatuses] = useState<OwnMediaFieldStatuses>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // The camera capture input: Astryx FileInput does not expose the
-  // capture attribute, and the mobile camera needs it (see module doc).
-  const cameraInputRef = useRef<HTMLInputElement>(null);
-
-  /**
-   * Loads the справочник of media types and the project list the moment
-   * the form mounts; a failure keeps the form unusable but retryable.
-   */
-  const loadReferenceData = useCallback(async (): Promise<void> => {
-    setIsLoadingReferenceData(true);
-    setReferenceDataError(null);
-    try {
-      const [mediaTypes, projects] = await Promise.all([
-        apiClient.request<MediaTypeSummary[]>('/api/media-types'),
-        apiClient.request<ProjectSummary[]>('/api/projects'),
-      ]);
-      setReferenceData({ mediaTypes, projects });
-    } catch (error) {
-      setReferenceDataError(mapOwnMediaFailureToMessage(error));
-    } finally {
-      setIsLoadingReferenceData(false);
-    }
-  }, [apiClient]);
-
-  useEffect(() => {
-    void loadReferenceData();
-  }, [loadReferenceData]);
-
-  // The preview URL lives as long as the chosen photo; the effect's
-  // cleanup revokes the previous one when the photo changes.
-  const previewUrl = useMemo(() => (photo === null ? null : URL.createObjectURL(photo)), [photo]);
-  useEffect(() => {
-    return () => {
-      if (previewUrl !== null) {
-        URL.revokeObjectURL(previewUrl);
-      }
-    };
-  }, [previewUrl]);
-
-  /**
-   * Accepts a chosen photo only when it passes the client-side mirror of
-   * the server photo rules: ≤ 10 MB and a jpeg/png file signature. The
-   * server stays the source of truth; this pre-check exists so the user
-   * sees the Russian reason immediately instead of after a round trip.
-   * The photo itself is OPTIONAL (story 24, решение #7): clearing the
-   * selection simply leaves it out of the submission.
-   *
-   * @param selectedFile The chosen file, or null when selection was cleared.
-   */
-  const handlePhotoSelected = useCallback(async (selectedFile: File | null): Promise<void> => {
-    setFieldStatuses((current) => ({ ...current, photo: undefined }));
-    if (selectedFile === null) {
-      setPhoto(null);
-      return;
-    }
-    if (selectedFile.size > MAX_PHOTO_BYTES) {
-      setPhoto(null);
-      setFieldStatuses((current) => ({
-        ...current,
-        photo: { type: 'error', message: serverRuleMessage(413, 'photo_too_large') },
-      }));
-      return;
-    }
-    const headerBytes = await readPhotoHeader(selectedFile);
-    if (detectImageFormat(headerBytes) === null) {
-      setPhoto(null);
-      setFieldStatuses((current) => ({
-        ...current,
-        photo: { type: 'error', message: serverRuleMessage(400, 'photo_unsupported_type') },
-      }));
-      return;
-    }
-    setPhoto(selectedFile);
+  /** Marks or clears the photo field's inline status. */
+  const reportPhotoStatus = useCallback((status: FieldStatus | undefined): void => {
+    setFieldStatuses((current) => ({ ...current, photo: status }));
   }, []);
+
+  const { photo, setPhoto, previewUrl, cameraInputRef, handlePhotoSelected } = usePhotoSelection({
+    mapFailureToMessage: mapOwnMediaFailureToMessage,
+    reportPhotoStatus,
+  });
 
   /**
    * Turns client-side zod issues into inline field statuses. The
@@ -288,27 +188,11 @@ function OwnMediaForm({ apiClient, currentProjectId, onSaved }: OwnMediaFormProp
    * @param issues The zod issues of the failed parse.
    */
   const applyValidationIssues = useCallback((issues: readonly { path: readonly unknown[] }[]): void => {
-    const nextStatuses: FieldStatuses = {};
-    let formLevelMessage: string | null = null;
-    for (const issue of issues) {
-      const rawPath = issue.path[0];
-      const path = typeof rawPath === 'string' ? rawPath : '';
-      if (path === '') {
-        formLevelMessage = messageForOwnMediaValidationDetail('');
-        continue;
-      }
-      const field =
-        path === 'mediaTypeId'
-          ? 'mediaType'
-          : path === 'projectId'
-            ? 'project'
-            : path === 'quantity'
-              ? 'quantity'
-              : undefined;
-      if (field !== undefined) {
-        nextStatuses[field] = { type: 'error', message: messageForOwnMediaValidationDetail(path) };
-      }
-    }
+    const { fieldStatuses: nextStatuses, formLevelMessage } = collectValidationFieldStatuses(
+      issues,
+      FIELD_KEY_BY_VALIDATION_PATH,
+      messageForOwnMediaValidationDetail,
+    );
     setFieldStatuses(nextStatuses);
     if (formLevelMessage !== null) {
       setFormError(formLevelMessage);
@@ -352,12 +236,7 @@ function OwnMediaForm({ apiClient, currentProjectId, onSaved }: OwnMediaFormProp
     setIsSubmitting(true);
     try {
       await apiClient.request<unknown>('/api/receipts/own-media', { method: 'POST', body: formData });
-      // Decision #5: confirm the save (never chat delivery) and refresh
-      // the summary and lists immediately through the bus the screens
-      // subscribe to.
-      showToast({ body: SAVED_TOAST_BODY, type: 'info' });
-      dataRefreshBus.emit();
-      onSaved();
+      confirmSuccessfulSave(showToast, onSaved);
     } catch (error) {
       setFormError(mapOwnMediaFailureToMessage(error));
     } finally {
@@ -377,22 +256,9 @@ function OwnMediaForm({ apiClient, currentProjectId, onSaved }: OwnMediaFormProp
 
   // Existing projects only: «свои носители не привязываются к новому
   // проекту» (story 24) — the option list has no inline-creation entry.
-  const projectOptions = useMemo(
-    () =>
-      (referenceData?.projects ?? []).map((project) => ({
-        value: String(project.id),
-        label: project.name,
-      })),
-    [referenceData],
-  );
+  const projectOptions = useMemo(() => projectSelectorOptions(referenceData), [referenceData]);
 
-  const mediaTypeOptions = useMemo(
-    () => (referenceData?.mediaTypes ?? []).map((mediaType) => ({
-      value: String(mediaType.id),
-      label: mediaType.name,
-    })),
-    [referenceData],
-  );
+  const mediaTypeOptions = useMemo(() => mediaTypeSelectorOptions(referenceData), [referenceData]);
 
   const isSubmitDisabled =
     isSubmitting || referenceData === null || referenceDataError !== null;
@@ -401,19 +267,7 @@ function OwnMediaForm({ apiClient, currentProjectId, onSaved }: OwnMediaFormProp
     <VStack gap={3}>
       <Heading level={2}>Свои носители</Heading>
       {referenceDataError !== null ? (
-        <Banner
-          status="error"
-          title={REFERENCE_DATA_FAILURE_TITLE}
-          description={referenceDataError}
-          endContent={
-            <Button
-              label="Повторить"
-              variant="secondary"
-              size="sm"
-              onClick={() => void loadReferenceData()}
-            />
-          }
-        />
+        <ReferenceDataErrorBanner message={referenceDataError} onRetry={() => void reloadReferenceData()} />
       ) : null}
       {formError !== null ? <Banner status="error" title={formError} /> : null}
 
@@ -443,23 +297,7 @@ function OwnMediaForm({ apiClient, currentProjectId, onSaved }: OwnMediaFormProp
           />
         ) : null}
       </VStack>
-      {/* The camera capture input: the codebase's one documented raw
-          <input> exception (issue #45), kept functional and invisible.
-          Astryx FileInput does not expose the capture attribute; without
-          it the phone opens a picker instead of the camera (story 24). */}
-      <input
-        ref={cameraInputRef}
-        type="file"
-        accept="image/jpeg,image/png"
-        capture="environment"
-        hidden
-        onChange={(event) => {
-          const selectedFile = event.target.files?.[0] ?? null;
-          void handlePhotoSelected(selectedFile);
-          // Reset so picking the same file again still fires onChange.
-          event.target.value = '';
-        }}
-      />
+      <PhotoCaptureInput inputRef={cameraInputRef} onPhotoSelected={(file) => void handlePhotoSelected(file)} />
 
       <Selector
         label="Проект"

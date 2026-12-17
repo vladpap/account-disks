@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BottomSheet } from '@astryxdesign/core/BottomSheet';
+import { useCallback, useMemo, useState } from 'react';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { FileInput } from '@astryxdesign/core/FileInput';
@@ -10,26 +9,32 @@ import { TextInput } from '@astryxdesign/core/TextInput';
 import { Heading, Text } from '@astryxdesign/core/Text';
 import { Thumbnail } from '@astryxdesign/core/Thumbnail';
 import { useToast } from '@astryxdesign/core/Toast';
-import { ApiError, type ApiClient } from '../api/api-client.js';
-import { dataRefreshBus } from '../data/refresh-bus.js';
-import {
-  MAX_PHOTO_BYTES,
-  PHOTO_FIELD_NAME,
-  detectImageFormat,
-  intakeFormSchema,
-  readPhotoHeader,
-} from './intake-schema.js';
+import type { ApiClient } from '../api/api-client.js';
+import { PHOTO_FIELD_NAME, intakeFormSchema } from './intake-schema.js';
 import { mapIntakeFailureToMessage, messageForValidationDetail } from './intake-errors.js';
+import {
+  confirmSuccessfulSave,
+  collectValidationFieldStatuses,
+  mediaTypeSelectorOptions,
+  projectSelectorOptions,
+  serverRuleMessage,
+  type FieldStatus,
+  type FieldStatuses,
+} from '../forms/form-data.js';
+import { PhotoCaptureInput, ReferenceDataErrorBanner } from '../forms/form-fields.js';
+import { FormBottomSheet } from '../forms/form-sheet.js';
+import { usePhotoSelection } from '../forms/use-photo-selection.js';
+import { useReferenceData } from '../forms/use-reference-data.js';
 
 /**
  * The intake bottom sheet (issue #45, stories 15–20).
  *
  * «Поступление» records over the current screen — never as a separate
- * page (spec #19 variant B): a controlled BottomSheet with
- * purpose="form" (Escape only; scrim and swipe are blocked so entered
- * data is protected) and height="tall" (the documented setup for sheets
- * with text inputs: near-full height and the mobile-keyboard
- * accommodation).
+ * page (spec #19 variant B). The sheet frame (FormBottomSheet:
+ * purpose="form", height="tall", fresh draft per opening) and the
+ * shared form mechanics (reference data, photo selection, validation
+ * cascade, save confirmation) live in web/src/forms; this sheet keeps
+ * the intake field set and its endpoint.
  *
  * Form fields and their contracts (server/src/routes/receipts.ts is the
  * source of truth; the client zod schema mirrors it for UX only):
@@ -41,13 +46,12 @@ import { mapIntakeFailureToMessage, messageForValidationDetail } from './intake-
  * - quantity: ≥ 1;
  * - именование and заметка поступления: optional (story 20);
  * - photo: REQUIRED (story 19, решение #7). Capture mechanism: a
- *   «Сделать снимок» button fires a hidden native file input with
- *   capture="environment" — the only raw <input> in the app, because
- *   Astryx FileInput does not expose the capture attribute and the
- *   camera needs it; upload uses the Astryx FileInput itself. The
- *   chosen photo is validated by size (≤ 10 MB) and by file signature
- *   (jpeg/png only, mirroring the server) before it is accepted, and is
- *   previewed through Thumbnail.
+ *   «Сделать снимок» button fires the hidden native camera input
+ *   (forms/form-fields.tsx — the documented raw <input> exception);
+ *   upload uses the Astryx FileInput itself. The chosen photo is
+ *   validated by size (≤ 10 MB) and by file signature (jpeg/png only,
+ *   mirroring the server) before it is accepted, and is previewed
+ *   through Thumbnail.
  *
  * Submission posts POST /api/receipts as multipart with the photo part
  * named exactly "photo" (PHOTO_FIELD_NAME). Rejected actions surface
@@ -77,17 +81,10 @@ interface IntakeFormProps {
   onSaved: () => void;
 }
 
-/** The справочник entry shape of GET /api/media-types. */
-interface MediaTypeSummary {
-  id: number;
-  name: string;
-}
-
-/** The project shape of GET /api/projects (only the fields the form uses). */
-interface ProjectSummary {
-  id: number;
-  name: string;
-}
+/** The inline error states of one intake form render. */
+type IntakeFieldStatuses = FieldStatuses<
+  'project' | 'newProjectName' | 'mediaType' | 'quantity' | 'photo'
+>;
 
 /**
  * The sentinel option value that switches the project field to inline
@@ -96,42 +93,19 @@ interface ProjectSummary {
  */
 const NEW_PROJECT_OPTION_VALUE = '__new_project__';
 
-/** The confirmation toast body (story 27): the save only, never chat. */
-const SAVED_TOAST_BODY = 'Запись сохранена';
-
-/** The data-loading failure banner title. */
-const REFERENCE_DATA_FAILURE_TITLE = 'Не удалось загрузить данные формы';
-
-/** A single field's inline error state (Astryx status shape). */
-interface FieldStatus {
-  type: 'error';
-  message: string;
-}
-
-/** The inline error states of one form render. */
-type FieldStatuses = Partial<
-  Record<'project' | 'newProjectName' | 'mediaType' | 'quantity' | 'photo', FieldStatus>
->;
-
-/** The reference lists the form needs before it can be filled. */
-interface ReferenceData {
-  mediaTypes: MediaTypeSummary[];
-  projects: ProjectSummary[];
-}
-
-/** The photo rule messages reuse the error mapping; build them once. */
-function serverRuleMessage(status: number, code: string): string {
-  return mapIntakeFailureToMessage(new ApiError(status, code, ''));
-}
+/** Maps the zod issue paths to the intake form's field names. */
+const FIELD_KEY_BY_VALIDATION_PATH: Readonly<
+  Record<string, 'newProjectName' | 'mediaType' | 'project' | 'quantity'>
+> = {
+  projectName: 'newProjectName',
+  mediaTypeId: 'mediaType',
+  projectId: 'project',
+  quantity: 'quantity',
+};
 
 /**
- * The intake bottom sheet: purpose="form", height="tall", over the
+ * The intake bottom sheet: the shared FormBottomSheet frame over the
  * current screen.
- *
- * The sheet keeps its children mounted while closed, so every opening
- * must start from a fresh draft: the form remounts with a new key the
- * moment the sheet opens (a render-phase state adjustment, so the fresh
- * form is what the opening animation shows).
  *
  * @param props The API client, open state, and the open project's id.
  * @returns The controlled intake sheet.
@@ -142,34 +116,16 @@ export function IntakeSheet({
   onOpenChange,
   currentProjectId,
 }: IntakeSheetProps) {
-  const [wasOpen, setWasOpen] = useState(isOpen);
-  const [formKey, setFormKey] = useState(0);
-  if (isOpen && !wasOpen) {
-    setWasOpen(true);
-    setFormKey((key) => key + 1);
-  }
-  if (!isOpen && wasOpen) {
-    setWasOpen(false);
-  }
-
   return (
-    <BottomSheet
-      isOpen={isOpen}
-      onOpenChange={onOpenChange}
-      label="Поступление"
-      purpose="form"
-      height="tall"
-      padding={4}
-    >
+    <FormBottomSheet isOpen={isOpen} onOpenChange={onOpenChange} label="Поступление">
       {isOpen ? (
         <IntakeForm
-          key={formKey}
           apiClient={apiClient}
           currentProjectId={currentProjectId}
           onSaved={() => onOpenChange(false)}
         />
       ) : null}
-    </BottomSheet>
+    </FormBottomSheet>
   );
 }
 
@@ -184,9 +140,12 @@ export function IntakeSheet({
 function IntakeForm({ apiClient, currentProjectId, onSaved }: IntakeFormProps) {
   const showToast = useToast();
 
-  const [referenceData, setReferenceData] = useState<ReferenceData | null>(null);
-  const [referenceDataError, setReferenceDataError] = useState<string | null>(null);
-  const [isLoadingReferenceData, setIsLoadingReferenceData] = useState(true);
+  const {
+    referenceData,
+    referenceDataError,
+    isLoadingReferenceData,
+    reloadReferenceData,
+  } = useReferenceData(apiClient, mapIntakeFailureToMessage);
 
   // Story 16: opening from the open project screen pre-fills the project.
   const [projectSelection, setProjectSelection] = useState<string>(
@@ -198,83 +157,19 @@ function IntakeForm({ apiClient, currentProjectId, onSaved }: IntakeFormProps) {
   const [naming, setNaming] = useState('');
   const [intakeNote, setIntakeNote] = useState('');
 
-  const [photo, setPhoto] = useState<File | null>(null);
-  const [fieldStatuses, setFieldStatuses] = useState<FieldStatuses>({});
+  const [fieldStatuses, setFieldStatuses] = useState<IntakeFieldStatuses>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // The camera capture input: Astryx FileInput does not expose the
-  // capture attribute, and the mobile camera needs it (see module doc).
-  const cameraInputRef = useRef<HTMLInputElement>(null);
-
-  /**
-   * Loads the справочник of media types and the project list the moment
-   * the form mounts; a failure keeps the form unusable but retryable.
-   */
-  const loadReferenceData = useCallback(async (): Promise<void> => {
-    setIsLoadingReferenceData(true);
-    setReferenceDataError(null);
-    try {
-      const [mediaTypes, projects] = await Promise.all([
-        apiClient.request<MediaTypeSummary[]>('/api/media-types'),
-        apiClient.request<ProjectSummary[]>('/api/projects'),
-      ]);
-      setReferenceData({ mediaTypes, projects });
-    } catch (error) {
-      setReferenceDataError(mapIntakeFailureToMessage(error));
-    } finally {
-      setIsLoadingReferenceData(false);
-    }
-  }, [apiClient]);
-
-  useEffect(() => {
-    void loadReferenceData();
-  }, [loadReferenceData]);
-
-  // The preview URL lives as long as the chosen photo; the effect's
-  // cleanup revokes the previous one when the photo changes.
-  const previewUrl = useMemo(() => (photo === null ? null : URL.createObjectURL(photo)), [photo]);
-  useEffect(() => {
-    return () => {
-      if (previewUrl !== null) {
-        URL.revokeObjectURL(previewUrl);
-      }
-    };
-  }, [previewUrl]);
-
-  /**
-   * Accepts a chosen photo only when it passes the client-side mirror of
-   * the server photo rules: ≤ 10 MB and a jpeg/png file signature. The
-   * server stays the source of truth; this pre-check exists so the user
-   * sees the Russian reason immediately instead of after a round trip.
-   *
-   * @param selectedFile The chosen file, or null when selection was cleared.
-   */
-  const handlePhotoSelected = useCallback(async (selectedFile: File | null): Promise<void> => {
-    setFieldStatuses((current) => ({ ...current, photo: undefined }));
-    if (selectedFile === null) {
-      setPhoto(null);
-      return;
-    }
-    if (selectedFile.size > MAX_PHOTO_BYTES) {
-      setPhoto(null);
-      setFieldStatuses((current) => ({
-        ...current,
-        photo: { type: 'error', message: serverRuleMessage(413, 'photo_too_large') },
-      }));
-      return;
-    }
-    const headerBytes = await readPhotoHeader(selectedFile);
-    if (detectImageFormat(headerBytes) === null) {
-      setPhoto(null);
-      setFieldStatuses((current) => ({
-        ...current,
-        photo: { type: 'error', message: serverRuleMessage(400, 'photo_unsupported_type') },
-      }));
-      return;
-    }
-    setPhoto(selectedFile);
+  /** Marks or clears the photo field's inline status. */
+  const reportPhotoStatus = useCallback((status: FieldStatus | undefined): void => {
+    setFieldStatuses((current) => ({ ...current, photo: status }));
   }, []);
+
+  const { photo, setPhoto, previewUrl, cameraInputRef, handlePhotoSelected } = usePhotoSelection({
+    mapFailureToMessage: mapIntakeFailureToMessage,
+    reportPhotoStatus,
+  });
 
   /**
    * Turns client-side zod issues into inline field statuses; the
@@ -283,29 +178,11 @@ function IntakeForm({ apiClient, currentProjectId, onSaved }: IntakeFormProps) {
    * @param issues The zod issues of the failed parse.
    */
   const applyValidationIssues = useCallback((issues: readonly { path: readonly unknown[] }[]): void => {
-    const nextStatuses: FieldStatuses = {};
-    let formLevelMessage: string | null = null;
-    for (const issue of issues) {
-      const rawPath = issue.path[0];
-      const path = typeof rawPath === 'string' ? rawPath : '';
-      if (path === '') {
-        formLevelMessage = messageForValidationDetail('');
-        continue;
-      }
-      const field =
-        path === 'projectName'
-          ? 'newProjectName'
-          : path === 'mediaTypeId'
-            ? 'mediaType'
-            : path === 'projectId'
-              ? 'project'
-              : path === 'quantity'
-                ? 'quantity'
-                : undefined;
-      if (field !== undefined) {
-        nextStatuses[field] = { type: 'error', message: messageForValidationDetail(path) };
-      }
-    }
+    const { fieldStatuses: nextStatuses, formLevelMessage } = collectValidationFieldStatuses(
+      issues,
+      FIELD_KEY_BY_VALIDATION_PATH,
+      messageForValidationDetail,
+    );
     setFieldStatuses(nextStatuses);
     if (formLevelMessage !== null) {
       setFormError(formLevelMessage);
@@ -321,7 +198,10 @@ function IntakeForm({ apiClient, currentProjectId, onSaved }: IntakeFormProps) {
     if (photo === null) {
       setFieldStatuses((current) => ({
         ...current,
-        photo: { type: 'error', message: serverRuleMessage(400, 'photo_required') },
+        photo: {
+          type: 'error',
+          message: serverRuleMessage(mapIntakeFailureToMessage, 400, 'photo_required'),
+        },
       }));
       return;
     }
@@ -364,12 +244,7 @@ function IntakeForm({ apiClient, currentProjectId, onSaved }: IntakeFormProps) {
     setIsSubmitting(true);
     try {
       await apiClient.request<unknown>('/api/receipts', { method: 'POST', body: formData });
-      // Decision #5: confirm the save (never chat delivery) and refresh
-      // the summary and lists immediately through the bus the screens
-      // subscribe to.
-      showToast({ body: SAVED_TOAST_BODY, type: 'info' });
-      dataRefreshBus.emit();
-      onSaved();
+      confirmSuccessfulSave(showToast, onSaved);
     } catch (error) {
       setFormError(mapIntakeFailureToMessage(error));
     } finally {
@@ -390,23 +265,15 @@ function IntakeForm({ apiClient, currentProjectId, onSaved }: IntakeFormProps) {
   ]);
 
   const projectOptions = useMemo(
-    () => [
-      ...(referenceData?.projects ?? []).map((project) => ({
-        value: String(project.id),
-        label: project.name,
-      })),
-      { value: NEW_PROJECT_OPTION_VALUE, label: 'Новый проект…' },
-    ],
+    () =>
+      projectSelectorOptions(referenceData, {
+        value: NEW_PROJECT_OPTION_VALUE,
+        label: 'Новый проект…',
+      }),
     [referenceData],
   );
 
-  const mediaTypeOptions = useMemo(
-    () => (referenceData?.mediaTypes ?? []).map((mediaType) => ({
-      value: String(mediaType.id),
-      label: mediaType.name,
-    })),
-    [referenceData],
-  );
+  const mediaTypeOptions = useMemo(() => mediaTypeSelectorOptions(referenceData), [referenceData]);
 
   const isSubmitDisabled =
     isSubmitting || referenceData === null || referenceDataError !== null;
@@ -415,19 +282,7 @@ function IntakeForm({ apiClient, currentProjectId, onSaved }: IntakeFormProps) {
     <VStack gap={3}>
       <Heading level={2}>Поступление</Heading>
       {referenceDataError !== null ? (
-        <Banner
-          status="error"
-          title={REFERENCE_DATA_FAILURE_TITLE}
-          description={referenceDataError}
-          endContent={
-            <Button
-              label="Повторить"
-              variant="secondary"
-              size="sm"
-              onClick={() => void loadReferenceData()}
-            />
-          }
-        />
+        <ReferenceDataErrorBanner message={referenceDataError} onRetry={() => void reloadReferenceData()} />
       ) : null}
       {formError !== null ? <Banner status="error" title={formError} /> : null}
 
@@ -457,23 +312,7 @@ function IntakeForm({ apiClient, currentProjectId, onSaved }: IntakeFormProps) {
           />
         ) : null}
       </VStack>
-      {/* The camera capture input: the only raw <input> in the app, kept
-          functional and invisible. Astryx FileInput does not expose the
-          capture attribute; without it the phone opens a picker instead
-          of the camera (issue #45, story 19). */}
-      <input
-        ref={cameraInputRef}
-        type="file"
-        accept="image/jpeg,image/png"
-        capture="environment"
-        hidden
-        onChange={(event) => {
-          const selectedFile = event.target.files?.[0] ?? null;
-          void handlePhotoSelected(selectedFile);
-          // Reset so picking the same file again still fires onChange.
-          event.target.value = '';
-        }}
-      />
+      <PhotoCaptureInput inputRef={cameraInputRef} onPhotoSelected={(file) => void handlePhotoSelected(file)} />
 
       <VStack gap={2}>
         <Selector

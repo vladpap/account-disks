@@ -1,5 +1,4 @@
 import { useCallback, useState } from 'react';
-import { BottomSheet } from '@astryxdesign/core/BottomSheet';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { HStack, VStack } from '@astryxdesign/core/Layout';
@@ -8,7 +7,8 @@ import { Heading, Text } from '@astryxdesign/core/Text';
 import { useToast } from '@astryxdesign/core/Toast';
 import type { ApiClient } from '../api/api-client.js';
 import type { ReceiptListItem } from '../api/types.js';
-import { dataRefreshBus } from '../data/refresh-bus.js';
+import { confirmSuccessfulSave } from '../forms/form-data.js';
+import { FormBottomSheet } from '../forms/form-sheet.js';
 import { buildReceiptCardView } from '../format/receipt-card.js';
 import { PhotoThumbnail } from '../screens/photo-thumbnail.js';
 import { handoverBodySchema } from './handover-schema.js';
@@ -53,12 +53,13 @@ import { mapHandoverFailureToMessage, messageForHandoverValidationDetail } from 
  * segment, whose logic already derives it from handoverDate), and the
  * sheet closes.
  *
- * Sheet setup: purpose="form" + height="tall" + padding={4}, the same
- * documented setup as the intake (#45) and own-media (#46) sheets — the
- * form contains a text-entry control (Заметка отдачи), and 'tall' is
- * the only height with mobile-keyboard accommodation; purpose="form"
- * protects the entered note: Escape only, scrim clicks and swipes
- * blocked.
+ * Sheet setup: the shared FormBottomSheet frame (purpose="form" +
+ * height="tall" + padding={4}) — the same documented setup as the
+ * intake (#45) and own-media (#46) sheets: the form contains a
+ * text-entry control (Заметка отдачи), and 'tall' is the only height
+ * with mobile-keyboard accommodation; purpose="form" protects the
+ * entered note: Escape only, scrim clicks and swipes blocked. The frame
+ * also owns the fresh-draft rule: every opening remounts the form.
  */
 
 /** The card being handed over, captured when «Отдать» is clicked. */
@@ -91,43 +92,24 @@ interface HandoverFormProps {
   onSaved: () => void;
 }
 
-/** The confirmation toast body (story 27): the save only, never chat. */
-const SAVED_TOAST_BODY = 'Запись сохранена';
-
 /**
- * The handover bottom sheet: purpose="form", height="tall", over the
- * current screen.
- *
- * The sheet keeps its children mounted while closed, so every opening
- * must start from a fresh draft: the form remounts with a new key the
- * moment the sheet opens (a render-phase state adjustment, so the fresh
- * form is what the opening animation shows).
+ * The handover bottom sheet: the shared FormBottomSheet frame over the
+ * current screen; every opening remounts the form as a fresh draft.
  *
  * @param props The API client, open state, and the card being handed over.
  * @returns The controlled handover sheet.
  */
 export function HandoverSheet({ apiClient, isOpen, onOpenChange, target }: HandoverSheetProps) {
-  const [wasOpen, setWasOpen] = useState(isOpen);
-  const [formKey, setFormKey] = useState(0);
-  if (isOpen && !wasOpen) {
-    setWasOpen(true);
-    setFormKey((key) => key + 1);
-  }
-  if (!isOpen && wasOpen) {
-    setWasOpen(false);
-  }
-
   return (
-    <BottomSheet isOpen={isOpen} onOpenChange={onOpenChange} label="Отдача" purpose="form" height="tall" padding={4}>
+    <FormBottomSheet isOpen={isOpen} onOpenChange={onOpenChange} label="Отдача">
       {isOpen && target !== null ? (
         <HandoverForm
-          key={formKey}
           apiClient={apiClient}
           target={target}
           onSaved={() => onOpenChange(false)}
         />
       ) : null}
-    </BottomSheet>
+    </FormBottomSheet>
   );
 }
 
@@ -176,9 +158,7 @@ function HandoverForm({ apiClient, target, onSaved }: HandoverFormProps) {
       // Decision #5: confirm the save (never chat delivery) and refresh
       // the summary and lists immediately through the bus the screens
       // subscribe to.
-      showToast({ body: SAVED_TOAST_BODY, type: 'info' });
-      dataRefreshBus.emit();
-      onSaved();
+      confirmSuccessfulSave(showToast, onSaved);
     } catch (error) {
       setFormError(mapHandoverFailureToMessage(error));
     } finally {
