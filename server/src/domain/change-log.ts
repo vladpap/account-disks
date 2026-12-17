@@ -1,8 +1,8 @@
-import { desc, eq, inArray } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 import type { Member } from '../auth/member.js';
 import type { AppDatabase } from '../db/client.js';
-import { changeLog, users, type ChangeLogAction } from '../db/schema.js';
-import { formatAuthorName, getReceiptById } from './receipts.js';
+import { changeLog, type ChangeLogAction } from '../db/schema.js';
+import { buildAuthorNameByUserId, getReceiptById } from './receipts.js';
 
 /**
  * Change-log reads (issue #27, glossary: «журнал изменений»).
@@ -102,40 +102,6 @@ function toChangeLogEntry(
     oldValue: row.oldValue,
     newValue: row.newValue,
   };
-}
-
-/**
- * Resolves the display author names of a set of change-log rows in one
- * batched lookup against the users directory (issue #53) — the same
- * pattern listReceipts uses for the card list (issue #71), sharing the
- * formatAuthorName helper so both answers label authors identically.
- *
- * @param database The database to query.
- * @param authorIds The author ids referenced by the rows; duplicates are
- *   collapsed into one directory lookup.
- * @returns A map from author id to display name (`firstName (@username)`
- *   or plain `firstName`).
- */
-function buildAuthorNameByUserId(database: AppDatabase, authorIds: number[]): Map<number, string> {
-  const uniqueAuthorIds = [...new Set(authorIds)];
-  if (uniqueAuthorIds.length === 0) {
-    return new Map();
-  }
-  const directoryUsers = database
-    .select({
-      telegramUserId: users.telegramUserId,
-      firstName: users.firstName,
-      username: users.username,
-    })
-    .from(users)
-    .where(inArray(users.telegramUserId, uniqueAuthorIds))
-    .all();
-  return new Map(
-    directoryUsers.map((directoryUser) => [
-      directoryUser.telegramUserId,
-      formatAuthorName(directoryUser),
-    ]),
-  );
 }
 
 /**
