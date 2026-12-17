@@ -10,9 +10,13 @@ import { Table } from '@astryxdesign/core/Table';
 import type { TableColumn } from '@astryxdesign/core/Table';
 import { Heading, Text } from '@astryxdesign/core/Text';
 import type { ApiClient } from '../../api/api-client.js';
-import type { SystemStatusNotification } from '../../api/types.js';
+import type {
+  SystemStatusBackupMark,
+  SystemStatusNotification,
+} from '../../api/types.js';
 import { useScreenData } from '../../screens/screen-data.js';
 import { SkeletonRows } from '../../screens/screen-data-views.js';
+import { backupMarkView } from './backup-display.js';
 import {
   notificationCardLabel,
   notificationStatusPresentation,
@@ -22,25 +26,33 @@ import { loadSystemStatusScreenData } from './system-status-data.js';
 import { SYSTEM_STATUS_FAILURE_COPY } from './system-status-errors.js';
 
 /**
- * The system-status screen (ticket #57, spec #20, stories 20–21): the
- * administrator reads the chat-notification slice of the system's
- * health — every outbox row with its delivery status (pending / sent /
- * failed), attempt count, event, and the card it belongs to.
+ * The system-status screen (tickets #57 and #68, spec #20, stories
+ * 20–21): the administrator reads the health slice of the system —
+ * the date of the last successful backup and every outbox row with
+ * its delivery status (pending / sent / failed), attempt count, event,
+ * and the card it belongs to.
  *
- * The rows are a dense Table (the Astryx rule for dense data): failed
- * rows answer first — the server orders them that way (story 21), so
- * delivery problems are visible immediately without sorting. The card
- * column links to the card screen at /admin/receipts/:receiptId, which
- * ticket #50 registers; until that screen lands the section's catch-all
- * returns to the landing — an expected intermediate state.
+ * The «backup от <дата>» block (ticket #68) sits above the table as
+ * its own section: the mark comes from GET
+ * /api/system-status/backup, and a system without a readable mark
+ * shows the honest «бэкапов не было» line — a normal state, never an
+ * error banner (the ticket pins this).
+ *
+ * The notification rows are a dense Table (the Astryx rule for dense
+ * data): failed rows answer first — the server orders them that way
+ * (story 21), so delivery problems are visible immediately without
+ * sorting. The card column links to the card screen at
+ * /admin/receipts/:receiptId, which ticket #50 registers; until that
+ * screen lands the section's catch-all returns to the landing — an
+ * expected intermediate state.
  *
  * The screen is read-only: there is no retry or resend affordance —
  * delivery of undelivered notifications is the sender's merit (issue
- * #18, out of this ticket's scope).
+ * #18, out of this ticket's scope), and the backup block is a mark
+ * read only (the backup job of spec #21 owns the write).
  *
- * Structure for ticket #68: the content stacks its sections in one
- * VStack; the «backup от <дата>» block will join as a sibling section
- * above the table without touching the table itself.
+ * The content stacks its sections in one VStack: the backup block
+ * above, the notifications table below.
  */
 
 /** Props of the system-status screen. */
@@ -54,7 +66,8 @@ export interface SystemStatusScreenProps {
 
 /**
  * Renders the system-status screen: the header, the loading skeleton,
- * the failure banner, and the notification table (or its empty state).
+ * the failure banner, the «backup от <дата>» block, and the
+ * notification table (or its empty state).
  *
  * @param props The session API client.
  * @returns The framed screen.
@@ -77,10 +90,16 @@ export function SystemStatusScreen({ apiClient }: SystemStatusScreenProps) {
     ) : state.data.kind === 'failed' ? (
       <FailureBanner message={state.data.message} onRetry={retry} />
     ) : (
-      <NotificationTable
-        notifications={state.data.notifications}
-        onOpenCard={(receiptId) => navigate(`/admin/receipts/${receiptId}`)}
-      />
+      <>
+        {/* The «backup от <дата>» block above the table (ticket #68);
+            the fragment keeps both sections as siblings of the VStack
+            below, so the section gap applies between them. */}
+        <BackupMarkBlock backupMark={state.data.backupMark} />
+        <NotificationTable
+          notifications={state.data.notifications}
+          onOpenCard={(receiptId) => navigate(`/admin/receipts/${receiptId}`)}
+        />
+      </>
     );
 
   return (
@@ -96,8 +115,8 @@ export function SystemStatusScreen({ apiClient }: SystemStatusScreenProps) {
       }
       content={
         <LayoutContent role="main">
-          {/* One stack of sections: ticket #68 adds the «backup от
-              <дата>» block here, above the table. */}
+          {/* One stack of sections: the «backup от <дата>» block above
+              the notifications table (ticket #68). */}
           <VStack gap={4}>
             {body}
           </VStack>
@@ -162,6 +181,31 @@ function NotificationTable({ notifications, onOpenCard }: NotificationTableProps
       idKey="id"
       emptyState={<EmptyState title="Уведомлений пока нет" isCompact />}
     />
+  );
+}
+
+/** Props of the «backup от <дата>» block. */
+interface BackupMarkBlockProps {
+  /** The backup mark of GET /api/system-status/backup (ticket #68). */
+  backupMark: SystemStatusBackupMark;
+}
+
+/**
+ * Renders the «backup от <дата>» block (ticket #68, story 20): the
+ * date of the last successful backup, or the honest «бэкапов не было»
+ * line when the system has no readable mark — a normal state, never
+ * an error banner (the ticket pins this). The mapping and the
+ * Europe/Moscow date convention live in backup-display.ts.
+ *
+ * @param props The backup mark from the loader payload.
+ * @returns The padded stack with the Russian line.
+ */
+function BackupMarkBlock({ backupMark }: BackupMarkBlockProps) {
+  const view = backupMarkView(backupMark.lastBackupAt);
+  return (
+    <VStack gap={1} padding={3}>
+      <Text type="body">{view.displayText}</Text>
+    </VStack>
   );
 }
 
