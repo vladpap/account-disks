@@ -13,6 +13,8 @@
  *   + authorName; the server mirrors of domain/receipts.ts)
  * - MediaTypeSummary ← server/src/routes/media-types.ts (MediaTypeSummary)
  * - InStockCounter, ReceiptListResponse ← server/src/routes/receipts.ts
+ * - ChangeLogEntry ← server/src/domain/change-log.ts (issue #53; the
+ *   journal and the card history share the shape)
  *
  * Business dates ('YYYY-MM-DD', Europe/Moscow) and the UTC ISO 8601
  * createdAt timestamp are typed as string on purpose: the calendar
@@ -114,4 +116,49 @@ export interface InStockCounter {
 export interface ReceiptListResponse {
   readonly receipts: ReceiptListItem[];
   readonly counter: InStockCounter;
+}
+
+/**
+ * The journal action, fixed by the server schema CHECK
+ * (server/src/db/schema.ts change_log).
+ */
+export type ChangeLogAction =
+  | 'created'
+  | 'handed_over'
+  | 'edited'
+  | 'deleted'
+  | 'restored'
+  | 'photo_replaced';
+
+/**
+ * One entry of the change journal (glossary: «журнал изменений»),
+ * mirrored from server/src/domain/change-log.ts (ChangeLogEntry):
+ * the answer of GET /api/change-log (the global journal, administrators
+ * only) and of GET /api/receipts/:id/log (one card's history) share
+ * this shape, so the admin journal screen and the card screen's history
+ * render the entries through the same reusable renderer
+ * (web/src/admin/journal-entry.tsx, issue #53).
+ */
+export interface ChangeLogEntry {
+  /** Change-log row id; also the append order across the whole journal. */
+  readonly id: number;
+  /** The card the entry belongs to; the rows link back to it. */
+  readonly receiptId: number;
+  /** When the action happened, UTC ISO 8601 instant. */
+  readonly timestamp: string;
+  /** Telegram user id of the member the action is attributed to. */
+  readonly authorId: number;
+  /**
+   * Display name of the author, resolved by the server from the users
+   * directory (issue #53, the issue #71 format): `firstName (@username)`
+   * when the user has a Telegram username, plain `firstName` otherwise.
+   */
+  readonly authorName: string;
+  readonly action: ChangeLogAction;
+  /** Field name for 'edited'; null otherwise. */
+  readonly field: string | null;
+  /** «Было» — the field value before an edit; null unless a field was edited. */
+  readonly oldValue: string | null;
+  /** «Стало» — the field value after an edit; null unless a field was edited. */
+  readonly newValue: string | null;
 }
