@@ -1,5 +1,9 @@
 import { buildApp } from './app.js';
 import { openDatabase } from './db/client.js';
+import { createAppLogger } from './logging/logger.js';
+import { systemClock } from './telegram/clock.js';
+import { readTelegramConfigFromEnvironment } from './telegram/config.js';
+import { createGrammyTelegramClient } from './telegram/grammy-client.js';
 
 /**
  * Production entry point: opens the SQLite database, builds the
@@ -13,6 +17,9 @@ import { openDatabase } from './db/client.js';
  * - PHOTO_STORAGE_DIR: root directory the `photos/` tree lives under
  *   (default DEFAULT_PHOTO_STORAGE_DIR, relative to the working
  *   directory; created on first upload).
+ * - TELEGRAM_BOT_TOKEN: bot token from @BotFather; required (issue #33).
+ * - TELEGRAM_GROUP_CHAT_ID: id of the group chat the bot posts to and
+ *   checks membership in; required (issue #33).
  * - ADMIN_TELEGRAM_ID: Telegram user id of the first administrator; when
  *   set, the database seed creates or promotes that user (src/db/seed.ts).
  * - ADMIN_FIRST_NAME: display name for the seeded administrator
@@ -38,17 +45,34 @@ function readPortFromEnvironment(): number {
 }
 
 const port = readPortFromEnvironment();
+// Fail fast on missing or malformed Telegram configuration before touching
+// the database, consistent with the PORT validation above (issue #33).
+const telegramConfiguration = readTelegramConfigFromEnvironment();
+const logger = createAppLogger();
+
 const databasePath = process.env.DATABASE_PATH ?? DEFAULT_DATABASE_PATH;
 
 const { database, close: closeDatabase } = openDatabase(databasePath);
 
+// One grammY Bot instance for the whole process (ADR 0001), strictly a
+// sender (issue #18, decision #5): long polling is never started and
+// incoming updates are never handled.
+const telegramClient = createGrammyTelegramClient({
+  botToken: telegramConfiguration.botToken,
+  groupChatId: telegramConfiguration.groupChatId,
+});
+
 const app = buildApp({
   database,
-  // Identity verification (Telegram initData + chat membership) arrives with
-  // the Telegram-integration slice; until then no request resolves a member,
-  // so protected routes answer 401 and public routes keep working.
+  // Identity verification (initData signature + chat membership through
+  // the client above) arrives with issues #34/#35; until then no request
+  // resolves a member, so protected routes answer 401 and public routes
+  // keep working.
   memberResolver: () => null,
   photoStorageDirectory: process.env.PHOTO_STORAGE_DIR ?? DEFAULT_PHOTO_STORAGE_DIR,
+  telegramClient,
+  clock: systemClock,
+  logger,
 });
 
 try {

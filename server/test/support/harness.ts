@@ -1,12 +1,15 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import { buildApp } from '../../src/app.js';
 import type { Member } from '../../src/auth/member.js';
 import { openDatabase, type AppDatabase, type OpenedDatabase } from '../../src/db/client.js';
 import { users } from '../../src/db/schema.js';
+import { createAppLogger } from '../../src/logging/logger.js';
+import { systemClock, type Clock } from '../../src/telegram/clock.js';
 import { FIXTURE_TIMESTAMP } from './fixtures.js';
+import { createFakeTelegramClient, type FakeTelegramClient } from './fake-telegram-client.js';
 
 /** The test member substituted by default; tests may override it. */
 export const TEST_MEMBER: Member = { telegramUserId: 47110001, isAdmin: false };
@@ -24,6 +27,18 @@ export interface TestHarnessOptions {
    * pass null to simulate a request without a resolved identity.
    */
   member?: Member | null;
+  /**
+   * The clock injected into the application (issue #33). Defaults to
+   * systemClock; rate-limit and retry tests (issues #36/#37) pass a
+   * controllable clock instead of depending on real time.
+   */
+  clock?: Clock;
+  /**
+   * The logger injected into the application (issue #33). Defaults to a
+   * silent logger so test output stays clean; tests that assert on log
+   * output pass a logger writing to a collecting stream.
+   */
+  logger?: FastifyBaseLogger;
 }
 
 /**
@@ -32,6 +47,10 @@ export interface TestHarnessOptions {
  * Builds the real application (no mocks) so tests exercise the same code
  * path as production: Fastify instance, SQLite database, and routing.
  * Each harness gets its own temporary database file, removed on close().
+ *
+ * The Telegram seams (issue #33) are substituted here: an in-memory fake
+ * Telegram client (so no test reaches real Telegram, decision #15), an
+ * injectable clock, and a silent logger by default.
  */
 export interface TestHarness {
   /** The Fastify application under test. */
@@ -45,6 +64,13 @@ export interface TestHarness {
    * inspect uploaded files here. Removed together with the temp directory.
    */
   photoDirectory: string;
+  /**
+   * The fake Telegram client the application was built with (issue #33);
+   * tests assert on its recorded calls and control its answers.
+   */
+  telegramClient: FakeTelegramClient;
+  /** The clock the application was built with (issue #33). */
+  clock: Clock;
   /** Starts a real HTTP server on an ephemeral port; returns the base URL. */
   listen(): Promise<string>;
   /** Stops the application and releases all resources, including the database. */
@@ -76,26 +102,39 @@ function seedHarnessMember(database: AppDatabase, member: Member | null): void {
 }
 
 /**
- * Creates a test harness with a fresh temporary database and a substituted
- * test member (see TestHarnessOptions.member).
+ * Creates a test harness with a fresh temporary database, a substituted
+ * test member (TestHarnessOptions.member), a fresh fake Telegram client,
+ * and the given clock and logger (see TestHarnessOptions).
  *
  * @param options Harness options.
  * @returns The harness; call close() when the test finishes.
  */
 export function createTestHarness(options: TestHarnessOptions = {}): TestHarness {
   const member = options.member === undefined ? TEST_MEMBER : options.member;
+  const clock = options.clock ?? systemClock;
+  const logger = options.logger ?? createAppLogger({ level: 'silent' });
+  const telegramClient = createFakeTelegramClient();
   const temporaryDirectory = mkdtempSync(path.join(tmpdir(), TEMPORARY_DIRECTORY_PREFIX));
   const databasePath = path.join(temporaryDirectory, 'test.db');
   const photoDirectory = path.join(temporaryDirectory, 'photo-storage');
   const { database, close: closeDatabase } = openDatabase(databasePath);
   seedHarnessMember(database, member);
-  const app = buildApp({ database, memberResolver: () => member, photoStorageDirectory: photoDirectory });
+  const app = buildApp({
+    database,
+    memberResolver: () => member,
+    photoStorageDirectory: photoDirectory,
+    telegramClient,
+    clock,
+    logger,
+  });
 
   return {
     app,
     database,
     databasePath,
     photoDirectory,
+    telegramClient,
+    clock,
     async listen() {
       await app.listen({ port: 0, host: '127.0.0.1' });
       const address = app.server.address();
