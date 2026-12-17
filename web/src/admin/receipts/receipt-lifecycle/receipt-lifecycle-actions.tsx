@@ -16,9 +16,14 @@ import { mapReceiptLifecycleFailureToMessage } from './receipt-lifecycle-errors.
  *
  * The component is self-contained so parallel tickets (#51 edit form,
  * #56 photo replace) attach their own modules beside it without
- * touching the screen: it takes the card's identity and delete stamp,
- * decides which action renders (resolveReceiptLifecycleAction), and
- * owns the request, the confirmation, the feedback, and the refresh.
+ * touching the screen — it takes the loaded card (the same shape the
+ * sibling action components take), decides which action renders
+ * (resolveReceiptLifecycleAction), and owns the request, the
+ * confirmation, the feedback, and the refresh. The confirmation
+ * dialogs name the card through confirmationSubjectOf: the именование
+ * when the card has one, otherwise its number — the component holds
+ * the card alone, so the screen's type-based title fallback (the
+ * справочник join) is not available inside it.
  *
  * Delete (story 7 — possible but not accidental): the «Удалить» button
  * opens an AlertDialog confirmation naming the card and the consequence;
@@ -59,33 +64,45 @@ const RESTORED_TOAST_BODY = 'Карточка восстановлена';
 export interface ReceiptLifecycleActionsProps {
   /** The session API client (initData header attached); created once by the auth gate. */
   apiClient: ApiClient;
-  /** The card's id; the route parameter the screen already parsed. */
-  receiptId: number;
-  /** The card's display title, named by both confirmation dialogs. */
-  cardTitle: string;
-  /** The soft-delete stamp of the detail answer; decides which action renders. */
-  deletedAt: string | null;
+  /**
+   * The loaded card (GET /api/receipts/:id detail answer) — the same
+   * shape the sibling action components take; its id and delete stamp
+   * drive the actions.
+   */
+  card: ReceiptCardDetail;
+}
+
+/**
+ * Builds the subject the confirmation dialogs name the card with: the
+ * именование when the card has one («Карточка «именование»»), otherwise
+ * its number («Карточка №5» — the identifier style the outbox captions
+ * use). The component holds the card alone — the справочник join the
+ * screen's title line falls back on («<тип> · <количество> шт.») is not
+ * available inside it — and the number always identifies the card
+ * unambiguously.
+ *
+ * @param card The loaded card.
+ * @returns The subject phrase both dialog descriptions start with.
+ */
+function confirmationSubjectOf(card: ReceiptCardDetail): string {
+  return card.naming !== null ? `Карточка «${card.naming}»` : `Карточка №${card.id}`;
 }
 
 /**
  * Renders the lifecycle action pair for one card.
  *
- * @param props The session client, the card's id and title, and its
- *   delete stamp.
+ * @param props The session client and the loaded card.
  * @returns The trigger button (delete for a live card, restore for a
  *   deleted one) and its confirmation dialogs.
  */
-export function ReceiptLifecycleActions({
-  apiClient,
-  receiptId,
-  cardTitle,
-  deletedAt,
-}: ReceiptLifecycleActionsProps) {
+export function ReceiptLifecycleActions({ apiClient, card }: ReceiptLifecycleActionsProps) {
   const showToast = useToast();
 
   // The resolved action: 'delete' for a live card, 'restore' for a
-  // deleted one (receipt-lifecycle-action.ts).
-  const lifecycleAction = resolveReceiptLifecycleAction(deletedAt);
+  // deleted one (receipt-lifecycle-action.ts) — the card's delete
+  // stamp decides.
+  const lifecycleAction = resolveReceiptLifecycleAction(card.deletedAt);
+  const cardSubject = confirmationSubjectOf(card);
 
   // Which confirmation dialog is open, the request in flight, and the
   // shared busy guard (both dialogs and the trigger button honour it).
@@ -104,7 +121,7 @@ export function ReceiptLifecycleActions({
   async function handleConfirmDelete(): Promise<void> {
     setIsBusy(true);
     try {
-      await apiClient.request<ReceiptCardDetail>(`/api/receipts/${receiptId}`, {
+      await apiClient.request<ReceiptCardDetail>(`/api/receipts/${card.id}`, {
         method: 'DELETE',
       });
       setIsDeleteDialogOpen(false);
@@ -127,7 +144,7 @@ export function ReceiptLifecycleActions({
   async function handleConfirmRestore(): Promise<void> {
     setIsBusy(true);
     try {
-      await apiClient.request<ReceiptCardDetail>(`/api/receipts/${receiptId}/restore`, {
+      await apiClient.request<ReceiptCardDetail>(`/api/receipts/${card.id}/restore`, {
         method: 'POST',
       });
       setIsRestoreDialogOpen(false);
@@ -164,7 +181,7 @@ export function ReceiptLifecycleActions({
           }}
           title="Удалить карточку?"
           description={
-            `Карточка «${cardTitle}» будет удалена. ` +
+            `${cardSubject} будет удалена. ` +
             'Данные карточки сохраняются — её можно восстановить позже, ' +
             'а запись об удалении попадёт в журнал изменений.'
           }
@@ -198,7 +215,7 @@ export function ReceiptLifecycleActions({
         }}
         title="Восстановить карточку?"
         description={
-          `Карточка «${cardTitle}» вернётся в реестр. ` +
+          `${cardSubject} вернётся в реестр. ` +
           'Запись о восстановлении попадёт в журнал изменений.'
         }
         actionLabel="Восстановить"

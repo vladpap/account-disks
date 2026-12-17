@@ -270,12 +270,7 @@ export function ReceiptCardScreen({ apiClient }: ReceiptCardScreenProps) {
                 answer decides which action renders. It shows only once
                 the card is ready. */}
             {foundData !== null ? (
-              <ReceiptLifecycleActions
-                apiClient={apiClient}
-                receiptId={receiptId}
-                cardTitle={cardView?.titleLine ?? 'Карточка'}
-                deletedAt={foundData.card.deletedAt}
-              />
+              <ReceiptLifecycleActions apiClient={apiClient} card={foundData.card} />
             ) : null}
             {foundData !== null ? (
               <PhotoReplaceAction apiClient={apiClient} card={foundData.card} onReplaced={retry} />
