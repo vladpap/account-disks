@@ -42,6 +42,40 @@ function sendError(
 }
 
 /**
+ * A fallback tried before the structured JSON 404 for unknown routes.
+ *
+ * The SPA static-serving slice (issue #40) injects its history fallback
+ * through this seam: it claims GET requests that are not /api paths and
+ * answers them with the app shell. Returning false lets the structured
+ * 404 through, so every request the fallback does not claim keeps the
+ * existing JSON contract.
+ */
+export type NotFoundFallback = (request: FastifyRequest, reply: FastifyReply) => boolean;
+
+/** Options for registerErrorHandling. */
+export interface ErrorHandlingOptions {
+  /**
+   * Optional fallback consulted before the structured 404; see
+   * NotFoundFallback. Omitted in API-only mode.
+   */
+  notFoundFallback?: NotFoundFallback;
+}
+
+/**
+ * Sends the structured 404 body for a route the application does not know.
+ *
+ * Extracted from the not-found handler so the SPA static-serving module
+ * (issue #40) can keep the exact same JSON contract for every request its
+ * history fallback does not claim (e.g. unknown /api paths).
+ *
+ * @param reply The reply to send the error on.
+ * @param request The request that matched no route.
+ */
+export function sendStructuredNotFound(reply: FastifyReply, request: FastifyRequest): void {
+  sendError(reply, 404, 'not_found', `Route ${request.method} ${request.url} not found`);
+}
+
+/**
  * Registers the unified error handling of the application.
  *
  * Every failure leaves the server as `{ error: { code, message, details? } }`
@@ -59,10 +93,16 @@ function sendError(
  * the end-to-end contract).
  *
  * Unknown routes answer with a structured 404 instead of Fastify's default.
+ * When ErrorHandlingOptions.notFoundFallback is provided (the SPA history
+ * fallback, issue #40), it is consulted first and may claim the request.
  *
  * @param app The Fastify instance to register the handlers on.
+ * @param options Optional not-found fallback seam.
  */
-export function registerErrorHandling(app: FastifyInstance): void {
+export function registerErrorHandling(
+  app: FastifyInstance,
+  options: ErrorHandlingOptions = {},
+): void {
   app.setErrorHandler((error: FastifyError | ZodError | HttpError | Error, request: FastifyRequest, reply: FastifyReply) => {
     if (error instanceof ZodError) {
       const details = error.issues.map((issue) => ({
@@ -89,6 +129,12 @@ export function registerErrorHandling(app: FastifyInstance): void {
   });
 
   app.setNotFoundHandler((request: FastifyRequest, reply: FastifyReply) => {
-    sendError(reply, 404, 'not_found', `Route ${request.method} ${request.url} not found`);
+    // Fastify forbids setting a second not-found handler, so the SPA
+    // history fallback (issue #40) joins through this seam instead of
+    // replacing the handler; the structured 404 stays the last resort.
+    if (options.notFoundFallback !== undefined && options.notFoundFallback(request, reply)) {
+      return;
+    }
+    sendStructuredNotFound(reply, request);
   });
 }
