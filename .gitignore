@@ -1,0 +1,17 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+
+# SQLite database files (WAL mode produces -wal and -shm companions)
+*.db
+*.db-shm
+*.db-wal
+data/
+
+# Environment files
+.env
+.env.*
+
+# OS and editor noise
+.DS_Store

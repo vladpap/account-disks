@@ -1,0 +1,70 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import { buildApp } from '../../src/app.js';
+import type { Member } from '../../src/auth/member.js';
+import { openDatabase } from '../../src/db/client.js';
+
+/** The test member substituted by default; tests may override it. */
+export const TEST_MEMBER: Member = { telegramUserId: 47110001, isAdmin: false };
+
+/** Options for createTestHarness. */
+export interface TestHarnessOptions {
+  /**
+   * The member every request is authenticated as. Defaults to TEST_MEMBER;
+   * pass null to simulate a request without a resolved identity.
+   */
+  member?: Member | null;
+}
+
+/**
+ * Integration test harness.
+ *
+ * Builds the real application (no mocks) so tests exercise the same code
+ * path as production: Fastify instance, SQLite database, and routing.
+ * Each harness gets its own temporary database file, removed on close().
+ */
+export interface TestHarness {
+  /** The Fastify application under test. */
+  app: FastifyInstance;
+  /** Path to the temporary SQLite file backing this harness. */
+  databasePath: string;
+  /** Starts a real HTTP server on an ephemeral port; returns the base URL. */
+  listen(): Promise<string>;
+  /** Stops the application and releases all resources, including the database. */
+  close(): Promise<void>;
+}
+
+/**
+ * Creates a test harness with a fresh temporary database and a substituted
+ * test member (see TestHarnessOptions.member).
+ *
+ * @param options Harness options.
+ * @returns The harness; call close() when the test finishes.
+ */
+export function createTestHarness(options: TestHarnessOptions = {}): TestHarness {
+  const member = options.member === undefined ? TEST_MEMBER : options.member;
+  const temporaryDirectory = mkdtempSync(path.join(tmpdir(), 'account-disks-test-'));
+  const databasePath = path.join(temporaryDirectory, 'test.db');
+  const { database, close: closeDatabase } = openDatabase(databasePath);
+  const app = buildApp({ database, memberResolver: () => member });
+
+  return {
+    app,
+    databasePath,
+    async listen() {
+      await app.listen({ port: 0, host: '127.0.0.1' });
+      const address = app.server.address();
+      if (address === null || typeof address === 'string') {
+        throw new Error('Expected the server to listen on a TCP port');
+      }
+      return `http://127.0.0.1:${address.port}`;
+    },
+    async close() {
+      await app.close();
+      closeDatabase();
+      rmSync(temporaryDirectory, { recursive: true, force: true });
+    },
+  };
+}

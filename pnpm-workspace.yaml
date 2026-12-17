@@ -1,0 +1,11 @@
+# pnpm workspaces (ADR 0001). The web/ and shared/ packages are added by
+# their own tickets; the server package is the foundation built in issue #22.
+packages:
+  - server
+
+# Build scripts pnpm is allowed to run during install (pnpm 11+: allowBuilds
+# replaces onlyBuiltDependencies; unapproved build scripts are fatal).
+# esbuild's postinstall verifies its platform binary (tsx and tooling depend
+# on esbuild).
+allowBuilds:
+  esbuild: true
