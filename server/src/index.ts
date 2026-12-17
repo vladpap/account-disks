@@ -5,6 +5,7 @@ import { systemClock } from './telegram/clock.js';
 import { readTelegramConfigFromEnvironment } from './telegram/config.js';
 import { createGrammyTelegramClient } from './telegram/grammy-client.js';
 import { startOutboxSenderWorker } from './telegram/outbox-sender.js';
+import { systemSenderWait } from './telegram/sender-wait.js';
 
 /**
  * Production entry point: opens the SQLite database, builds the
@@ -83,6 +84,9 @@ const app = buildApp({
   telegramClient,
   clock: systemClock,
   logger,
+  // Real-time pause seam for the sender's pacing gaps and 429 retry_after
+  // waits (issue #37); tests inject a recording wait instead.
+  senderWait: systemSenderWait,
 });
 
 try {

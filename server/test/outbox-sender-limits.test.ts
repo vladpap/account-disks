@@ -1,0 +1,183 @@
+/**
+ * Integration tests for the outbox sender's limits and retries (issue #37).
+ *
+ * The sender must respect the Telegram API limits (issue #18, decision #9:
+ * at most 1 message per second per chat and at most 20 per minute per
+ * group), must wait `retry_after` and retry after a 429 so a temporary
+ * limit never loses a notification, must count every send attempt, and
+ * must finalize a notification as `failed` after ten attempts with a
+ * message to the accounting group (product-owner decision 17.12.2026).
+ *
+ * The agreed seam (issue #18, Testing Decisions: "the application with a
+ * substituted Telegram client and injected clocks") plus the wait seam of
+ * issue #37: every test here injects a controllable clock and a recording
+ * wait, so pacing and retry behaviour is deterministic and no test uses
+ * real Telegram or real time.
+ */
+import { describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
+import type { AppDatabase } from '../src/db/client.js';
+import {
+  mediaTypes,
+  outbox,
+  receipts,
+  type OutboxEvent,
+  type ReceiptKind,
+} from '../src/db/schema.js';
+import { TelegramRateLimitedError } from '../src/telegram/client.js';
+import {
+  FIXTURE_TIMESTAMP,
+  seededDiskTypeId,
+  seedFixtureUser,
+  seedProject,
+} from './support/fixtures.js';
+import { createControllableClock, createRecordingSenderWait } from './support/sender-time.js';
+import { withHarness } from './support/harness.js';
+
+/** The fake time all tests start from; the recording wait moves it. */
+const BASE_INSTANT = new Date('2026-12-17T12:00:00.000Z');
+
+/** Name of the fixture project the sender tests hang their rows off. */
+const SENDER_TEST_PROJECT_NAME = 'Fixture Project';
+
+/**
+ * Looks up a seeded media type by name.
+ *
+ * @param database The database to query.
+ * @param name The media type name from the seed migration.
+ * @returns The media type id.
+ * @throws If the seed migration did not create the type.
+ */
+function mediaTypeIdByName(database: AppDatabase, name: string): number {
+  const row = database
+    .select({ id: mediaTypes.id })
+    .from(mediaTypes)
+    .where(eq(mediaTypes.name, name))
+    .get();
+  if (row === undefined) {
+    throw new Error(`Media type "${name}" is missing; the seed migration did not run`);
+  }
+  return row.id;
+}
+
+/**
+ * Seeds the reference rows the sender's joins need (one user, one project,
+ * the «диск» media type) and returns their ids.
+ *
+ * @param database The harness database to seed.
+ * @returns Project id plus the «диск» media type id.
+ */
+function seedSenderReferences(database: AppDatabase): { projectId: number; diskTypeId: number } {
+  seedFixtureUser(database);
+  return {
+    projectId: seedProject(database, SENDER_TEST_PROJECT_NAME),
+    diskTypeId: seededDiskTypeId(database),
+  };
+}
+
+/**
+ * Inserts one receipt plus its `pending` outbox row and returns both ids.
+ *
+ * The receipt carries only what the sender's joins read (project, media
+ * type, photo path); author and handover columns stay null because the
+ * sender never looks at them.
+ *
+ * @param database The harness database to insert into.
+ * @param options Event, references, optional photo path, and creation time.
+ * @returns The new receipt id and outbox id.
+ */
+function insertPendingOutboxRow(
+  database: AppDatabase,
+  options: {
+    event: OutboxEvent;
+    projectId: number;
+    mediaTypeId: number;
+    photoPath?: string | null;
+    createdAt?: string;
+  },
+): { receiptId: number; outboxId: number } {
+  const kind: ReceiptKind =
+    options.event === 'own_media_handed_over' ? 'own_media' : 'intake';
+  const createdAt = options.createdAt ?? FIXTURE_TIMESTAMP;
+  const receiptRow = database
+    .insert(receipts)
+    .values({
+      kind,
+      mediaTypeId: options.mediaTypeId,
+      quantity: 1,
+      projectId: options.projectId,
+      photoPath: options.photoPath ?? null,
+      createdAt,
+    })
+    .returning({ id: receipts.id })
+    .get()!;
+  const outboxRow = database
+    .insert(outbox)
+    .values({
+      event: options.event,
+      receiptId: receiptRow.id,
+      status: 'pending',
+      attempts: 0,
+      telegramMessageId: null,
+      createdAt,
+      sentAt: null,
+    })
+    .returning({ id: outbox.id })
+    .get()!;
+  return { receiptId: receiptRow.id, outboxId: outboxRow.id };
+}
+
+/**
+ * Reads one outbox row by id.
+ *
+ * @param database The harness database to query.
+ * @param outboxId The row id.
+ * @returns The stored outbox row.
+ */
+function readOutboxRow(database: AppDatabase, outboxId: number) {
+  const row = database.select().from(outbox).where(eq(outbox.id, outboxId)).get();
+  if (row === undefined) {
+    throw new Error(`Outbox row ${outboxId} vanished`);
+  }
+  return row;
+}
+
+describe('outbox sender 429 retries (issue #37)', () => {
+  it('waits retry_after after a 429 and retries the same send', async () => {
+    const clock = createControllableClock(BASE_INSTANT);
+    const senderWait = createRecordingSenderWait(clock);
+    await withHarness(
+      async (harness) => {
+        const references = seedSenderReferences(harness.database);
+        const { outboxId } = insertPendingOutboxRow(harness.database, {
+          event: 'intake',
+          projectId: references.projectId,
+          mediaTypeId: references.diskTypeId,
+          photoPath: 'photos/2026-12/rate-limited.jpg',
+        });
+
+        // Telegram answers the first send with 429 and retry_after = 3 s.
+        harness.telegramClient.failNextSend(new TelegramRateLimitedError(3));
+
+        const summary = await harness.app.outboxSender.runCycle();
+
+        // The retry went through: exactly one message was delivered ...
+        expect(harness.telegramClient.sentPhotoMessages).toHaveLength(1);
+        expect(summary.sentCount).toBe(1);
+        // ... after waiting the Bot API's retry_after (the only wait the
+        // cycle requested — no pacing gaps at this slice's single send).
+        expect(senderWait.requestedPauseMilliseconds).toEqual([3000]);
+        // The row records BOTH attempts (the 429'd send and the successful
+        // retry — the counter grows on every send) and the sent_at after
+        // the wait.
+        const sentRow = readOutboxRow(harness.database, outboxId);
+        expect(sentRow.status).toBe('sent');
+        expect(sentRow.attempts).toBe(2);
+        expect(sentRow.sentAt).toBe(
+          new Date(BASE_INSTANT.getTime() + 3000).toISOString(),
+        );
+      },
+      { clock, senderWait },
+    );
+  });
+});

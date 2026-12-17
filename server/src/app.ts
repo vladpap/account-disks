@@ -12,6 +12,7 @@ import { registerReceiptRoutes } from './routes/receipts.js';
 import type { Clock } from './telegram/clock.js';
 import type { TelegramClient } from './telegram/client.js';
 import { createOutboxSender, type OutboxSender } from './telegram/outbox-sender.js';
+import type { SenderWait } from './telegram/sender-wait.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -58,6 +59,14 @@ export interface AppDependencies {
    * the pino logger from src/logging/logger.ts.
    */
   logger: FastifyBaseLogger;
+  /**
+   * Pause seam for the outbox sender (issue #37): pacing gaps and 429
+   * `retry_after` waits go through it instead of a timer the sender owns.
+   * Production injects systemSenderWait; tests inject a wait that records
+   * the pauses and advances the injected clock, so no test depends on
+   * real time.
+   */
+  senderWait: SenderWait;
 }
 
 /**
@@ -102,6 +111,7 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
     photoStorageDirectory: dependencies.photoStorageDirectory,
     clock: dependencies.clock,
     logger: dependencies.logger,
+    senderWait: dependencies.senderWait,
   });
   app.decorate('outboxSender', outboxSender);
   void app.register(multipart, { limits: { fileSize: MAX_PHOTO_BYTES } });

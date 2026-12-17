@@ -42,6 +42,7 @@ import {
 } from './support/fixtures.js';
 import { createFakeTelegramClient } from './support/fake-telegram-client.js';
 import { withHarness } from './support/harness.js';
+import { createImmediateSenderWait } from './support/sender-time.js';
 
 /** A fixed instant so sent_at never depends on real time (issue #33). */
 const FIXED_CLOCK_INSTANT = new Date('2026-12-17T12:00:00.000Z');
@@ -497,6 +498,7 @@ describe('outbox sender (issue #36)', () => {
           photoStorageDirectory,
           clock: FIXED_CLOCK,
           logger: silentLogger,
+          senderWait: createImmediateSenderWait(),
         });
         const firstSummary = await firstSender.runCycle();
 
@@ -516,6 +518,7 @@ describe('outbox sender (issue #36)', () => {
           photoStorageDirectory,
           clock: FIXED_CLOCK,
           logger: silentLogger,
+          senderWait: createImmediateSenderWait(),
         });
         const secondSummary = await secondSender.runCycle();
 

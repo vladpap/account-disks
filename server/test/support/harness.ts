@@ -8,8 +8,10 @@ import { openDatabase, type AppDatabase, type OpenedDatabase } from '../../src/d
 import { users } from '../../src/db/schema.js';
 import { createAppLogger } from '../../src/logging/logger.js';
 import { systemClock, type Clock } from '../../src/telegram/clock.js';
+import type { SenderWait } from '../../src/telegram/sender-wait.js';
 import { FIXTURE_TIMESTAMP } from './fixtures.js';
 import { createFakeTelegramClient, type FakeTelegramClient } from './fake-telegram-client.js';
+import { createImmediateSenderWait } from './sender-time.js';
 
 /** The test member substituted by default; tests may override it. */
 export const TEST_MEMBER: Member = { telegramUserId: 47110001, isAdmin: false };
@@ -39,6 +41,13 @@ export interface TestHarnessOptions {
    * output pass a logger writing to a collecting stream.
    */
   logger?: FastifyBaseLogger;
+  /**
+   * The pause seam injected into the application (issue #37). Defaults to
+   * an immediate no-op wait so tests that do not exercise pacing stay
+   * fast; pacing and 429-retry tests inject a recording wait paired with
+   * a controllable clock instead.
+   */
+  senderWait?: SenderWait;
 }
 
 /**
@@ -71,6 +80,11 @@ export interface TestHarness {
   telegramClient: FakeTelegramClient;
   /** The clock the application was built with (issue #33). */
   clock: Clock;
+  /**
+   * The pause seam the application was built with (issue #37); tests that
+   * injected their own wait see it here, others see the immediate default.
+   */
+  senderWait: SenderWait;
   /** Starts a real HTTP server on an ephemeral port; returns the base URL. */
   listen(): Promise<string>;
   /** Stops the application and releases all resources, including the database. */
@@ -113,6 +127,7 @@ export function createTestHarness(options: TestHarnessOptions = {}): TestHarness
   const member = options.member === undefined ? TEST_MEMBER : options.member;
   const clock = options.clock ?? systemClock;
   const logger = options.logger ?? createAppLogger({ level: 'silent' });
+  const senderWait = options.senderWait ?? createImmediateSenderWait();
   const telegramClient = createFakeTelegramClient();
   const temporaryDirectory = mkdtempSync(path.join(tmpdir(), TEMPORARY_DIRECTORY_PREFIX));
   const databasePath = path.join(temporaryDirectory, 'test.db');
@@ -126,6 +141,7 @@ export function createTestHarness(options: TestHarnessOptions = {}): TestHarness
     telegramClient,
     clock,
     logger,
+    senderWait,
   });
 
   return {
@@ -135,6 +151,7 @@ export function createTestHarness(options: TestHarnessOptions = {}): TestHarness
     photoDirectory,
     telegramClient,
     clock,
+    senderWait,
     async listen() {
       await app.listen({ port: 0, host: '127.0.0.1' });
       const address = app.server.address();

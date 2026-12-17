@@ -13,19 +13,22 @@
  * built by ./outbox-caption.ts. Old messages are never edited; the sender
  * only ever calls the two send operations, so there is no edit path at all.
  *
- * Scope of THIS ticket (#36): deliver, mark `sent`, and on any send failure
- * leave the row `pending` and log it. The attempts counter, the 429
- * `retry_after` wait, and the `failed` status after ten attempts belong to
- * issue #37 and are deliberately NOT implemented here.
+ * Scope of issue #36: deliver, mark `sent`, and on any send failure leave
+ * the row `pending` and log it. Issue #37 adds the limits and retries on
+ * top of that delivery loop: pacing gaps between sends (./send-pacing.ts),
+ * the `retry_after` wait-and-retry after a Telegram 429, the attempts
+ * counter that grows on every send, and the `failed` status with a message
+ * to the accounting group after MAX_SEND_ATTEMPTS attempts.
  */
 import path from 'node:path';
 import { asc, eq } from 'drizzle-orm';
 import type { FastifyBaseLogger } from 'fastify';
 import type { AppDatabase } from '../db/client.js';
 import { mediaTypes, outbox, projects, receipts, type OutboxEvent } from '../db/schema.js';
-import type { TelegramClient } from './client.js';
+import { TelegramRateLimitedError, type SentTelegramMessage, type TelegramClient } from './client.js';
 import type { Clock } from './clock.js';
 import { buildOutboxEventCaption } from './outbox-caption.js';
+import type { SenderWait } from './sender-wait.js';
 
 /**
  * The Bot API caption length limit (issue #18, decision #9). Event strings
@@ -33,6 +36,15 @@ import { buildOutboxEventCaption } from './outbox-caption.js';
  * caption can never be handed to Telegram.
  */
 const MAX_TELEGRAM_CAPTION_LENGTH = 1024;
+
+/**
+ * Send attempts after which a notification is finalized as `failed`
+ * (issue #37, spec: «после 10 попыток — статус failed»; a named constant
+ * per the spec's Further Notes, so the threshold can be tuned without a
+ * redesign). A row that reaches this count without a successful send stops
+ * being retried and is reported to the accounting group instead.
+ */
+export const MAX_SEND_ATTEMPTS = 10;
 
 /**
  * The event values the outbox_event_valid CHECK allows. The schema stores
@@ -57,10 +69,17 @@ export interface OutboxSenderDependencies {
    * requires.
    */
   photoStorageDirectory: string;
-  /** Source of "now" for the sent_at timestamp (issue #33). */
+  /** Source of "now" for the sent_at timestamp and the pacing gaps (issue #33/#37). */
   clock: Clock;
   /** Structured JSON logger for send results and failures (decision #16). */
   logger: FastifyBaseLogger;
+  /**
+   * Pause seam for the pacing gaps and the 429 `retry_after` wait
+   * (issue #37). Production injects systemSenderWait; tests inject a wait
+   * that records the pauses and advances the injected clock, so the
+   * limits and retries are testable without real time.
+   */
+  senderWait: SenderWait;
 }
 
 /** What one drain cycle accomplished; for production observability. */
@@ -69,7 +88,11 @@ export interface OutboxCycleSummary {
   examinedCount: number;
   /** Rows delivered and marked `sent`. */
   sentCount: number;
-  /** Rows whose send failed; left `pending` and logged (issue #36). */
+  /**
+   * Rows that ended the cycle undelivered: left `pending` for a later
+   * cycle, or finalized as `failed` after MAX_SEND_ATTEMPTS attempts
+   * (issues #36/#37).
+   */
   failedCount: number;
 }
 
@@ -178,6 +201,12 @@ interface PendingOutboxRow {
   id: number;
   /** Raw event text; narrowed to OutboxEvent before use. */
   event: string;
+  /**
+   * Attempts already recorded for this row (issue #37). The retry loop
+   * continues from this value, so the counter survives restarts and later
+   * cycles pick up where the previous one stopped.
+   */
+  attempts: number;
   /** The receipt's relative photo path, or null when the card has none. */
   photoPath: string | null;
   /** Display name of the receipt's project (glossary: "Проект"). */
@@ -202,6 +231,7 @@ function selectPendingOutboxRows(database: AppDatabase): PendingOutboxRow[] {
     .select({
       id: outbox.id,
       event: outbox.event,
+      attempts: outbox.attempts,
       photoPath: receipts.photoPath,
       projectName: projects.name,
       mediaTypeName: mediaTypes.name,
@@ -248,11 +278,123 @@ function clampCaptionToTelegramLimit(caption: string): string {
  * drives it by calling runCycle (the production entry point loops over it,
  * tests call it directly), which keeps tests free of real timers.
  *
- * @param dependencies Database, Telegram client, photo root, clock, logger.
+ * @param dependencies Database, Telegram client, photo root, clock,
+ *   logger, and the pause seam for pacing and retry waits (issue #37).
  * @returns An OutboxSender whose runCycle drains the pending rows.
  */
 export function createOutboxSender(dependencies: OutboxSenderDependencies): OutboxSender {
-  const { database, telegramClient, photoStorageDirectory, clock, logger } = dependencies;
+  const { database, telegramClient, photoStorageDirectory, clock, logger, senderWait } =
+    dependencies;
+
+  /**
+   * Persists the attempts counter right after a send attempt (issue #37).
+   * The counter is delivery state, so it is written to the database per
+   * attempt — a crash mid-retry-loop then resumes from the stored count
+   * instead of restarting the count from zero.
+   *
+   * @param outboxId The outbox row to update.
+   * @param attempts The attempts count after this attempt.
+   */
+  const persistSendAttempts = (outboxId: number, attempts: number): void => {
+    database.update(outbox).set({ attempts }).where(eq(outbox.id, outboxId)).run();
+  };
+
+  /**
+   * Delivers one pending row with attempts accounting and 429 retries
+   * (issue #37): every send attempt increments the counter, a 429 answer
+   * waits `retry_after` through the injected wait seam and retries within
+   * this cycle, and any other failure leaves the row for a later cycle
+   * exactly as issue #36 built it.
+   *
+   * @param row The pending row to deliver (event already narrowed by the
+   *   caller).
+   * @param caption The clamped caption line for the row's event.
+   * @returns True when the message was delivered and marked `sent`.
+   */
+  const deliverRowWithRetries = async (
+    row: PendingOutboxRow,
+    caption: string,
+  ): Promise<boolean> => {
+    let attemptsUsed = row.attempts;
+    let sentMessage: SentTelegramMessage | null = null;
+    let lastError: unknown = null;
+
+    // The bound is MAX_SEND_ATTEMPTS: a notification that never delivers
+    // must not spin forever (issue #18 user story 18). A 429 that keeps
+    // coming therefore also ends at the same bound.
+    while (attemptsUsed < MAX_SEND_ATTEMPTS) {
+      attemptsUsed += 1;
+      try {
+        // Photo present: upload it from its absolute local path (decision
+        // #9). Photo absent («свои носители» may have none): the one
+        // message per event still travels, as a caption-only text message.
+        sentMessage =
+          row.photoPath === null
+            ? await telegramClient.sendTextMessage(caption)
+            : await telegramClient.sendPhotoMessage({
+                photoPath: path.resolve(photoStorageDirectory, row.photoPath),
+                caption,
+              });
+        break;
+      } catch (error) {
+        lastError = error;
+        persistSendAttempts(row.id, attemptsUsed);
+        if (error instanceof TelegramRateLimitedError && attemptsUsed < MAX_SEND_ATTEMPTS) {
+          // Issue #37: a temporary limit must not lose the notification —
+          // wait the Bot API's retry_after and retry the same send. The
+          // wait goes through the injected seam, so tests control it.
+          const retryWaitMs = error.retryAfterSeconds * 1000;
+          if (retryWaitMs > 0) {
+            await senderWait.pause(retryWaitMs);
+          }
+          continue;
+        }
+        // Any other failure (network, photo unreadable, ...) keeps the
+        // issue #36 semantics: the row stays pending, is logged below,
+        // and a later cycle retries it.
+        break;
+      }
+    }
+
+    if (sentMessage !== null) {
+      // Bookkeeping right after each successful send, so a crash
+      // mid-drain never re-sends a row already delivered. Old messages
+      // are never edited — this only ever writes the outbox row. The
+      // attempts count travels with it so the admin interface sees how
+      // many sends the delivery took (issue #37).
+      database
+        .update(outbox)
+        .set({
+          status: 'sent',
+          telegramMessageId: sentMessage.messageId,
+          sentAt: clock.now().toISOString(),
+          attempts: attemptsUsed,
+        })
+        .where(eq(outbox.id, row.id))
+        .run();
+      logger.info(
+        {
+          outboxId: row.id,
+          event: row.event,
+          telegramMessageId: sentMessage.messageId,
+          hadPhoto: row.photoPath !== null,
+          attempts: attemptsUsed,
+        },
+        'Outbox notification sent',
+      );
+      return true;
+    }
+
+    // Undelivered: the attempts were persisted per attempt above. Issue
+    // #37 finalizes a row at the attempt bound as `failed` and reports it
+    // to the accounting group; below that bound the row stays pending and
+    // is logged for a later cycle (issue #36 semantics).
+    logger.error(
+      { err: lastError, outboxId: row.id, event: row.event, attempts: attemptsUsed },
+      'Outbox send failed; the row stays pending for a later cycle',
+    );
+    return false;
+  };
 
   return {
     async runCycle(): Promise<OutboxCycleSummary> {
@@ -283,45 +425,17 @@ export function createOutboxSender(dependencies: OutboxSenderDependencies): Outb
             );
           }
 
-          // Photo present: upload it from its absolute local path (decision
-          // #9). Photo absent («свои носители» may have none): the one
-          // message per event still travels, as a caption-only text message.
-          const sentMessage =
-            row.photoPath === null
-              ? await telegramClient.sendTextMessage(caption)
-              : await telegramClient.sendPhotoMessage({
-                  photoPath: path.resolve(photoStorageDirectory, row.photoPath),
-                  caption,
-                });
-
-          // Bookkeeping right after each successful send, so a crash
-          // mid-drain never re-sends a row already delivered. Old messages
-          // are never edited — this only ever writes the outbox row.
-          database
-            .update(outbox)
-            .set({
-              status: 'sent',
-              telegramMessageId: sentMessage.messageId,
-              sentAt: clock.now().toISOString(),
-            })
-            .where(eq(outbox.id, row.id))
-            .run();
-
-          sentCount += 1;
-          logger.info(
-            {
-              outboxId: row.id,
-              event: row.event,
-              telegramMessageId: sentMessage.messageId,
-              hadPhoto: row.photoPath !== null,
-            },
-            'Outbox notification sent',
-          );
+          const delivered = await deliverRowWithRetries(row, caption);
+          if (delivered) {
+            sentCount += 1;
+          } else {
+            failedCount += 1;
+          }
         } catch (error) {
+          // Issue #36: a row-level failure must not lose the row. It stays
+          // pending and is logged; the attempts accounting and the 429
+          // retry live inside deliverRowWithRetries (issue #37).
           failedCount += 1;
-          // Issue #36: a send failure must not lose the row. It stays
-          // pending and is logged; the attempts counter, the 429 retry_after
-          // wait, and the failed status after ten attempts are issue #37.
           logger.error(
             { err: error, outboxId: row.id, event: row.event },
             'Outbox send failed; the row stays pending for a later cycle',
