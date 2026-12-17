@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { openDatabase } from '../src/db/client.js';
 import { changeLog, mediaTypes, outbox, projects, receipts, users } from '../src/db/schema.js';
 import { ADMIN_FIRST_NAME_VARIABLE, ADMIN_TELEGRAM_ID_VARIABLE } from '../src/db/seed.js';
+import { withEnvironmentVariables } from './support/environment.js';
 import {
   FIXTURE_PROJECT_NAME,
   FIXTURE_TIMESTAMP,
@@ -23,43 +24,6 @@ const SEED_ADMIN_TELEGRAM_ID = 47110002;
 
 /** Display name used by the first-administrator seed tests. */
 const SEED_ADMIN_FIRST_NAME = 'Nika';
-
-/**
- * Runs `run` with the first-administrator environment variables set to the
- * given values (undefined removes the variable), then restores the previous
- * environment so other tests stay unaffected.
- */
-function runWithAdministratorEnvironment(
-  adminTelegramId: string | undefined,
-  adminFirstName: string | undefined,
-  run: () => void,
-): void {
-  const desiredValues: Record<string, string | undefined> = {
-    [ADMIN_TELEGRAM_ID_VARIABLE]: adminTelegramId,
-    [ADMIN_FIRST_NAME_VARIABLE]: adminFirstName,
-  };
-  const previousValues = Object.entries(desiredValues).map(
-    ([name, value]) => [name, process.env[name]] as const,
-  );
-  for (const [name, value] of Object.entries(desiredValues)) {
-    if (value === undefined) {
-      delete process.env[name];
-    } else {
-      process.env[name] = value;
-    }
-  }
-  try {
-    run();
-  } finally {
-    for (const [name, previousValue] of previousValues) {
-      if (previousValue === undefined) {
-        delete process.env[name];
-      } else {
-        process.env[name] = previousValue;
-      }
-    }
-  }
-}
 
 describe('schema', () => {
   it('creates all six tables from the data model', () => {
@@ -112,85 +76,106 @@ describe('schema', () => {
   });
 
   it('seeds the first administrator from ADMIN_TELEGRAM_ID', () => {
-    runWithAdministratorEnvironment(String(SEED_ADMIN_TELEGRAM_ID), SEED_ADMIN_FIRST_NAME, () => {
-      withOpenedDatabase(({ database }) => {
-        const seededAdmin = database
-          .select()
-          .from(users)
-          .where(eq(users.telegramUserId, SEED_ADMIN_TELEGRAM_ID))
-          .get();
+    withEnvironmentVariables(
+      {
+        [ADMIN_TELEGRAM_ID_VARIABLE]: String(SEED_ADMIN_TELEGRAM_ID),
+        [ADMIN_FIRST_NAME_VARIABLE]: SEED_ADMIN_FIRST_NAME,
+      },
+      () => {
+        withOpenedDatabase(({ database }) => {
+          const seededAdmin = database
+            .select()
+            .from(users)
+            .where(eq(users.telegramUserId, SEED_ADMIN_TELEGRAM_ID))
+            .get();
 
-        expect(seededAdmin).toMatchObject({
-          telegramUserId: SEED_ADMIN_TELEGRAM_ID,
-          firstName: SEED_ADMIN_FIRST_NAME,
-          isAdmin: true,
+          expect(seededAdmin).toMatchObject({
+            telegramUserId: SEED_ADMIN_TELEGRAM_ID,
+            firstName: SEED_ADMIN_FIRST_NAME,
+            isAdmin: true,
+          });
         });
-      });
-    });
+      },
+    );
   });
 
   it('does not duplicate the first administrator across reopens', () => {
     withTemporaryDatabaseFile((databasePath) => {
-      runWithAdministratorEnvironment(String(SEED_ADMIN_TELEGRAM_ID), undefined, () => {
-        // First open seeds the administrator; later opens must leave the
-        // existing users untouched (the seed is one-shot).
-        openDatabase(databasePath).close();
-        openDatabase(databasePath).close();
+      withEnvironmentVariables(
+        {
+          [ADMIN_TELEGRAM_ID_VARIABLE]: String(SEED_ADMIN_TELEGRAM_ID),
+          [ADMIN_FIRST_NAME_VARIABLE]: undefined,
+        },
+        () => {
+          // First open seeds the administrator; later opens must leave the
+          // existing users untouched (the seed is one-shot).
+          openDatabase(databasePath).close();
+          openDatabase(databasePath).close();
 
-        const reopened = openDatabase(databasePath);
-        try {
-          const adminCount = reopened.database
-            .select({ value: count() })
-            .from(users)
-            .where(eq(users.isAdmin, true))
-            .get()!.value;
-          expect(adminCount).toBe(1);
-        } finally {
-          reopened.close();
-        }
-      });
+          const reopened = openDatabase(databasePath);
+          try {
+            const adminCount = reopened.database
+              .select({ value: count() })
+              .from(users)
+              .where(eq(users.isAdmin, true))
+              .get()!.value;
+            expect(adminCount).toBe(1);
+          } finally {
+            reopened.close();
+          }
+        },
+      );
     });
   });
 
   it('keeps a demoted administrator demoted across reopens', () => {
     withTemporaryDatabaseFile((databasePath) => {
-      runWithAdministratorEnvironment(String(SEED_ADMIN_TELEGRAM_ID), undefined, () => {
-        openDatabase(databasePath).close();
+      withEnvironmentVariables(
+        {
+          [ADMIN_TELEGRAM_ID_VARIABLE]: String(SEED_ADMIN_TELEGRAM_ID),
+          [ADMIN_FIRST_NAME_VARIABLE]: undefined,
+        },
+        () => {
+          openDatabase(databasePath).close();
 
-        // The web interface demotes the first administrator (decision #3:
-        // the admin list is managed there, not by the seed).
-        const demoting = openDatabase(databasePath);
-        demoting.database
-          .update(users)
-          .set({ isAdmin: false })
-          .where(eq(users.telegramUserId, SEED_ADMIN_TELEGRAM_ID))
-          .run();
-        demoting.close();
-
-        // Reopening with the seed environment still set must not silently
-        // re-promote the demoted user.
-        const reopening = openDatabase(databasePath);
-        try {
-          const storedAdmin = reopening.database
-            .select()
-            .from(users)
+          // The web interface demotes the first administrator (decision #3:
+          // the admin list is managed there, not by the seed).
+          const demoting = openDatabase(databasePath);
+          demoting.database
+            .update(users)
+            .set({ isAdmin: false })
             .where(eq(users.telegramUserId, SEED_ADMIN_TELEGRAM_ID))
-            .get();
-          expect(storedAdmin?.isAdmin).toBe(false);
-        } finally {
-          reopening.close();
-        }
-      });
+            .run();
+          demoting.close();
+
+          // Reopening with the seed environment still set must not silently
+          // re-promote the demoted user.
+          const reopening = openDatabase(databasePath);
+          try {
+            const storedAdmin = reopening.database
+              .select()
+              .from(users)
+              .where(eq(users.telegramUserId, SEED_ADMIN_TELEGRAM_ID))
+              .get();
+            expect(storedAdmin?.isAdmin).toBe(false);
+          } finally {
+            reopening.close();
+          }
+        },
+      );
     });
   });
 
   it('seeds no administrator when ADMIN_TELEGRAM_ID is absent', () => {
-    runWithAdministratorEnvironment(undefined, undefined, () => {
-      withOpenedDatabase(({ database }) => {
-        const userCount = database.select({ value: count() }).from(users).get()!.value;
-        expect(userCount).toBe(0);
-      });
-    });
+    withEnvironmentVariables(
+      { [ADMIN_TELEGRAM_ID_VARIABLE]: undefined, [ADMIN_FIRST_NAME_VARIABLE]: undefined },
+      () => {
+        withOpenedDatabase(({ database }) => {
+          const userCount = database.select({ value: count() }).from(users).get()!.value;
+          expect(userCount).toBe(0);
+        });
+      },
+    );
   });
 });
 

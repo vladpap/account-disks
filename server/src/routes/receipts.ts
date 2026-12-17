@@ -24,6 +24,7 @@ import {
   savePhotoFile,
 } from '../domain/photos.js';
 import type { ProjectSelector } from '../domain/projects.js';
+import { receiptIdParamsSchema } from './id-params.js';
 
 /**
  * The receipt routes (issues #24–26, #28): POST /api/receipts records an intake
@@ -67,11 +68,6 @@ const receiptListQuerySchema = z.object({
   handoverDateTo: z.iso.date().optional(),
 });
 
-/** Path-params schema for the card read route. */
-const receiptIdParamsSchema = z.object({
-  id: z.coerce.number().int().min(1),
-});
-
 /**
  * Validation schema for the handover body. The note is the only input: a
  * partial handover is described there and changes nothing else (decision
@@ -91,6 +87,12 @@ const handoverBodySchema = z.object({
  * calendar date); text fields follow the form convention — an empty or
  * whitespace-only value stores as null and clears the field. At least one
  * editable field is required: an empty correction is not a request.
+ *
+ * Known limitation (spec #17 review): business dates are correctable but
+ * not clearable via the API — a provided date always stores a value, and
+ * no body clears intakeDate/handoverDate back to null. Clearing a
+ * mistaken handover date is a product decision deferred to a future
+ * slice; text fields, by contrast, clear on an empty string.
  */
 const receiptEditBodySchema = z
   .object({

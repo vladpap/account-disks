@@ -54,6 +54,9 @@ export function resolveProjectId(
       .where(eq(projects.id, selector.projectId))
       .get();
     if (existingProject === undefined) {
+      // 400 follows the request-body convention (see src/errors.ts): the
+      // id arrives inside the request body, so the request is malformed.
+      // The path-side rename below answers the same code with 404.
       throw new HttpError(400, 'project_not_found', `Project ${selector.projectId} does not exist`);
     }
     return existingProject.id;
@@ -134,6 +137,9 @@ export function renameProject(database: AppDatabase, command: RenameProjectComma
       .where(eq(projects.id, command.projectId))
       .get();
     if (project === undefined) {
+      // 404 follows the path convention (see src/errors.ts): the project
+      // is named in the request path and does not exist. The body-side
+      // resolution above answers the same code with 400.
       throw new HttpError(404, 'project_not_found', `Project ${command.projectId} does not exist`);
     }
 

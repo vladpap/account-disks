@@ -1,14 +1,19 @@
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
+import { expect } from 'vitest';
 import type { AppDatabase } from '../../src/db/client.js';
+import type { ReceiptCard } from '../../src/domain/receipts.js';
 import { mediaTypes, projects, receipts, users } from '../../src/db/schema.js';
+import type { TestHarness } from './harness.js';
 
 /**
- * Shared row fixtures for schema and domain tests: one valid set of rows
- * covering every table a constraint-violation or workflow test needs, plus
- * the individual seed helpers tests compose richer scenarios from. Every
- * test runs on its own database, so ids stay predictable.
+ * Shared test fixtures: one valid set of rows covering every table a
+ * constraint-violation or workflow test needs, the individual seed helpers
+ * tests compose richer scenarios from, and the HTTP-seam recording helpers
+ * (recordIntakeCard, readCardHistory) that several test files use to
+ * create and read cards through the real application. Every test runs on
+ * its own database, so ids stay predictable.
  */
 
 /** Telegram user id used by every fixture row; unique per test database. */
@@ -196,6 +201,65 @@ export function buildOwnMediaForm(options: OwnMediaFormOptions): FormData {
     form.append(fieldName, value);
   }
   return form;
+}
+
+/** Options for the shared intake-card recording helper. */
+export interface RecordIntakeCardOptions {
+  /** Existing project id the card belongs to; mutually exclusive with projectName. */
+  projectId?: number;
+  /** New project name the intake form references; mutually exclusive with projectId. */
+  projectName?: string;
+  /** Batch size; defaults to 1. */
+  quantity?: number;
+  /** Extra form fields, e.g. naming or intakeNote. */
+  extraFields?: Record<string, string>;
+  /**
+   * Photo blob to attach; defaults to a minimal jpeg. Pass null to omit
+   * the photo part entirely (the "photo required" case).
+   */
+  photo?: Blob | null;
+}
+
+/**
+ * Records one intake card («поступление») through the HTTP seam
+ * (POST /api/receipts), so the card carries its real change_log and
+ * outbox rows. The project is referenced by an existing id or a new name;
+ * the media type is always the seeded «диск». Fails the test when the
+ * intake itself is rejected.
+ *
+ * @param harness The harness whose app and database to use.
+ * @param options The project reference, batch size, and optional form
+ *   fields or photo.
+ * @returns The created receipt card.
+ */
+export async function recordIntakeCard(
+  harness: TestHarness,
+  options: RecordIntakeCardOptions,
+): Promise<ReceiptCard> {
+  const form = buildIntakeForm({
+    projectId: options.projectId,
+    projectName: options.projectName,
+    mediaTypeId: seededDiskTypeId(harness.database),
+    quantity: options.quantity ?? 1,
+    photo: options.photo,
+    extraFields: options.extraFields,
+  });
+  const response = await harness.app.inject({ method: 'POST', url: '/api/receipts', payload: form });
+  expect(response.statusCode).toBe(201);
+  return response.json() as ReceiptCard;
+}
+
+/**
+ * Reads one card's change history through the HTTP seam
+ * (GET /api/receipts/:id/log, issue #27).
+ *
+ * @param harness The harness to query.
+ * @param receiptId The card whose history to read.
+ * @returns The inject response; the caller asserts the status and reads
+ *   the entries.
+ */
+export async function readCardHistory(harness: TestHarness, receiptId: number) {
+  return harness.app.inject({ method: 'GET', url: `/api/receipts/${receiptId}/log` });
 }
 
 /**

@@ -1,5 +1,4 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { z } from 'zod';
 import { requireAdmin, requireAuthenticatedMember } from '../auth/middleware.js';
 import type { AppDatabase } from '../db/client.js';
 import { HttpError } from '../errors.js';
@@ -12,6 +11,7 @@ import {
   savePhotoFile,
 } from '../domain/photos.js';
 import { replaceReceiptPhoto } from '../domain/receipts-photo.js';
+import { receiptIdParamsSchema } from './id-params.js';
 
 /**
  * The photo-replacement route (issue #32, spec #17 «Фото»):
@@ -20,8 +20,10 @@ import { replaceReceiptPhoto } from '../domain/receipts-photo.js';
  * signature — points the card at it, records the «photo_replaced» change-
  * log entry, and removes the old file from disk after the commit. The
  * route is administrator-only (requireAdmin, 403 "forbidden" for
- * participants); missing and deleted cards answer 404
- * "receipt_not_found" through the domain operation.
+ * participants); a missing card answers 404 "receipt_not_found" through
+ * the domain operation. A soft-deleted card accepts the replacement:
+ * administrator card operations work on deleted cards (see the unified
+ * rule in domain/receipts.ts editReceipt).
  *
  * The file-handling order mirrors the intake route: the validated photo
  * hits the disk BEFORE the transaction (the transaction stores its
@@ -36,11 +38,6 @@ const PHOTO_FIELD_NAME = 'photo';
 
 /** The @fastify/multipart error code for a file over the configured limit. */
 const REQUEST_FILE_TOO_LARGE_CODE = 'FST_REQ_FILE_TOO_LARGE';
-
-/** Path-params schema for the photo-replacement route; same shape as the card read. */
-const receiptIdParamsSchema = z.object({
-  id: z.coerce.number().int().min(1),
-});
 
 /** Reports whether an error is the multipart plugin's file-size error. */
 function isRequestFileTooLargeError(error: unknown): boolean {

@@ -10,6 +10,7 @@ import { requireAdmin, requireMember } from '../auth/middleware.js';
 import type { AppDatabase } from '../db/client.js';
 import { renameProject, type RenamedProject } from '../domain/projects.js';
 import { projects, receipts } from '../db/schema.js';
+import { projectIdParamsSchema } from './id-params.js';
 
 /** One row of the project list (issue #39). */
 export interface ProjectSummary {
@@ -38,11 +39,6 @@ export interface ProjectSummary {
  */
 const projectRenameBodySchema = z.object({
   name: z.string().trim().min(1),
-});
-
-/** Path-params schema for the project rename route. */
-const projectIdParamsSchema = z.object({
-  id: z.coerce.number().int().min(1),
 });
 
 /**

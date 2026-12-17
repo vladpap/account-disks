@@ -1,5 +1,4 @@
 import type { FastifyInstance } from 'fastify';
-import { z } from 'zod';
 import { requireAdmin, requireAuthenticatedMember, requireMember } from '../auth/middleware.js';
 import type { AppDatabase } from '../db/client.js';
 import { HttpError } from '../errors.js';
@@ -8,6 +7,7 @@ import {
   getReceiptChangeHistory,
   type ChangeLogEntry,
 } from '../domain/change-log.js';
+import { receiptIdParamsSchema } from './id-params.js';
 
 /**
  * The change-log routes (issue #27, glossary: «журнал изменений»):
@@ -25,11 +25,6 @@ import {
  * The change log itself is INSERT-only at the application level; see
  * domain/change-log.ts, which reads it and must stay read-only.
  */
-
-/** Path-params schema for the card-history route; same shape as the card read. */
-const receiptIdParamsSchema = z.object({
-  id: z.coerce.number().int().min(1),
-});
 
 /**
  * Registers the change-log routes (issue #27).

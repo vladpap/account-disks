@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { changeLog, mediaTypes, projects } from '../src/db/schema.js';
 import {
-  buildIntakeForm,
+  recordIntakeCard,
   seedFixtureUser,
   seedProject,
   seededDiskTypeId,
 } from './support/fixtures.js';
+import { errorCodeOf } from './support/error-body.js';
 import { ADMINISTRATOR_MEMBER, withHarness, type TestHarness } from './support/harness.js';
 
 /**
@@ -24,29 +25,6 @@ import { ADMINISTRATOR_MEMBER, withHarness, type TestHarness } from './support/h
 
 /** A projects row as stored; tests assert the rename landed in the table. */
 type ProjectRow = typeof projects.$inferSelect;
-
-/**
- * Registers one intake card («поступление») through the API so the card
- * carries its real change_log and outbox rows.
- *
- * @param harness The harness whose app and database to use.
- * @param projectId Id of an existing project the card belongs to.
- * @returns The created card id.
- */
-async function intakeOneCard(harness: TestHarness, projectId: number): Promise<number> {
-  const response = await harness.app.inject({
-    method: 'POST',
-    url: '/api/receipts',
-    payload: buildIntakeForm({
-      projectId,
-      mediaTypeId: seededDiskTypeId(harness.database),
-      quantity: 2,
-    }),
-  });
-  expect(response.statusCode).toBe(201);
-  const card = response.json() as { id: number };
-  return card.id;
-}
 
 /**
  * Reads one project row back for direct database assertions.
@@ -74,8 +52,8 @@ describe('project rename (PATCH /api/projects/:id)', () => {
     await withHarness(async (harness) => {
       seedFixtureUser(harness.database);
       const projectId = seedProject(harness.database, 'Старое Название');
-      const firstCardId = await intakeOneCard(harness, projectId);
-      const secondCardId = await intakeOneCard(harness, projectId);
+      const firstCardId = (await recordIntakeCard(harness, { projectId, quantity: 2 })).id;
+      const secondCardId = (await recordIntakeCard(harness, { projectId, quantity: 2 })).id;
 
       const response = await harness.app.inject({
         method: 'PATCH',
@@ -125,7 +103,7 @@ describe('project rename (PATCH /api/projects/:id)', () => {
     await withHarness(async (harness) => {
       seedFixtureUser(harness.database);
       const projectId = seedProject(harness.database, 'Проект');
-      await intakeOneCard(harness, projectId);
+      await recordIntakeCard(harness, { projectId, quantity: 2 });
 
       // The intake wrote its «created» row; the rename must add nothing and
       // change nothing (glossary: «Журнал изменений» covers cards only).
@@ -155,7 +133,7 @@ describe('project rename (PATCH /api/projects/:id)', () => {
       });
 
       expect(response.statusCode).toBe(403);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('forbidden');
+      expect(errorCodeOf(response)).toBe('forbidden');
       // The rejected request left the project untouched.
       expect(readProjectRow(harness, projectId)?.name).toBe('Проект');
     });
@@ -170,7 +148,7 @@ describe('project rename (PATCH /api/projects/:id)', () => {
       });
 
       expect(response.statusCode).toBe(401);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('unauthenticated');
+      expect(errorCodeOf(response)).toBe('unauthenticated');
     }, { member: null });
   });
 
@@ -189,7 +167,7 @@ describe('project rename (PATCH /api/projects/:id)', () => {
       });
 
       expect(response.statusCode).toBe(409);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('duplicate_project_name');
+      expect(errorCodeOf(response)).toBe('duplicate_project_name');
       // The rejected rename left the project untouched.
       expect(readProjectRow(harness, firstId)?.name).toBe('Альфа');
     }, { member: ADMINISTRATOR_MEMBER });
@@ -233,7 +211,7 @@ describe('project rename (PATCH /api/projects/:id)', () => {
       });
 
       expect(response.statusCode).toBe(404);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('project_not_found');
+      expect(errorCodeOf(response)).toBe('project_not_found');
     }, { member: ADMINISTRATOR_MEMBER });
   });
 
@@ -249,7 +227,7 @@ describe('project rename (PATCH /api/projects/:id)', () => {
       });
 
       expect(response.statusCode).toBe(400);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('validation_failed');
+      expect(errorCodeOf(response)).toBe('validation_failed');
     }, { member: ADMINISTRATOR_MEMBER });
   });
 });
@@ -290,7 +268,7 @@ describe('media-type administration (POST /api/media-types, PATCH /api/media-typ
         payload: { name: 'DVD' },
       });
       expect(exact.statusCode).toBe(409);
-      expect((exact.json() as { error: { code: string } }).error.code).toBe('duplicate_media_type_name');
+      expect(errorCodeOf(exact)).toBe('duplicate_media_type_name');
 
       // Whitespace variant of a seeded type: normalization collapses it.
       const spaced = await harness.app.inject({
@@ -299,7 +277,7 @@ describe('media-type administration (POST /api/media-types, PATCH /api/media-typ
         payload: { name: '  диск  ' },
       });
       expect(spaced.statusCode).toBe(409);
-      expect((spaced.json() as { error: { code: string } }).error.code).toBe('duplicate_media_type_name');
+      expect(errorCodeOf(spaced)).toBe('duplicate_media_type_name');
 
       // Neither rejected add wrote a row.
       expect(readMediaTypeRows(harness)).toHaveLength(4);
@@ -314,7 +292,7 @@ describe('media-type administration (POST /api/media-types, PATCH /api/media-typ
         payload: { name: '' },
       });
       expect(empty.statusCode).toBe(400);
-      expect((empty.json() as { error: { code: string } }).error.code).toBe('validation_failed');
+      expect(errorCodeOf(empty)).toBe('validation_failed');
 
       const whitespace = await harness.app.inject({
         method: 'POST',
@@ -322,7 +300,7 @@ describe('media-type administration (POST /api/media-types, PATCH /api/media-typ
         payload: { name: '   ' },
       });
       expect(whitespace.statusCode).toBe(400);
-      expect((whitespace.json() as { error: { code: string } }).error.code).toBe('validation_failed');
+      expect(errorCodeOf(whitespace)).toBe('validation_failed');
     }, { member: ADMINISTRATOR_MEMBER });
   });
 
@@ -331,7 +309,7 @@ describe('media-type administration (POST /api/media-types, PATCH /api/media-typ
       seedFixtureUser(harness.database);
       const diskTypeId = seededDiskTypeId(harness.database);
       const projectId = seedProject(harness.database, 'Проект');
-      const cardId = await intakeOneCard(harness, projectId);
+      const cardId = (await recordIntakeCard(harness, { projectId, quantity: 2 })).id;
 
       const response = await harness.app.inject({
         method: 'PATCH',
@@ -369,7 +347,7 @@ describe('media-type administration (POST /api/media-types, PATCH /api/media-typ
       });
 
       expect(response.statusCode).toBe(409);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('duplicate_media_type_name');
+      expect(errorCodeOf(response)).toBe('duplicate_media_type_name');
 
       // The rejected rename left the entry untouched.
       const storedRow = readMediaTypeRows(harness).find((mediaType) => mediaType.id === diskTypeId);
@@ -403,7 +381,7 @@ describe('media-type administration (POST /api/media-types, PATCH /api/media-typ
       });
 
       expect(response.statusCode).toBe(404);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('media_type_not_found');
+      expect(errorCodeOf(response)).toBe('media_type_not_found');
     }, { member: ADMINISTRATOR_MEMBER });
   });
 
@@ -423,9 +401,9 @@ describe('media-type administration (POST /api/media-types, PATCH /api/media-typ
       });
 
       expect(add.statusCode).toBe(403);
-      expect((add.json() as { error: { code: string } }).error.code).toBe('forbidden');
+      expect(errorCodeOf(add)).toBe('forbidden');
       expect(rename.statusCode).toBe(403);
-      expect((rename.json() as { error: { code: string } }).error.code).toBe('forbidden');
+      expect(errorCodeOf(rename)).toBe('forbidden');
 
       // The rejected requests changed nothing.
       expect(readMediaTypeRows(harness)).toHaveLength(4);
@@ -448,9 +426,9 @@ describe('media-type administration (POST /api/media-types, PATCH /api/media-typ
       });
 
       expect(add.statusCode).toBe(401);
-      expect((add.json() as { error: { code: string } }).error.code).toBe('unauthenticated');
+      expect(errorCodeOf(add)).toBe('unauthenticated');
       expect(rename.statusCode).toBe(401);
-      expect((rename.json() as { error: { code: string } }).error.code).toBe('unauthenticated');
+      expect(errorCodeOf(rename)).toBe('unauthenticated');
     }, { member: null });
   });
 
@@ -467,7 +445,7 @@ describe('media-type administration (POST /api/media-types, PATCH /api/media-typ
       // handler, and the reference row survives — cards reference a type by
       // id, so deletion is not provided (issue #30, docs/data-model.md).
       expect(response.statusCode).toBe(404);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('not_found');
+      expect(errorCodeOf(response)).toBe('not_found');
       expect(readMediaTypeRows(harness)).toHaveLength(4);
     }, { member: ADMINISTRATOR_MEMBER });
   });

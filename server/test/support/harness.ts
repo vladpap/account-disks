@@ -24,6 +24,16 @@ export interface TestHarnessOptions {
    * pass null to simulate a request without a resolved identity.
    */
   member?: Member | null;
+  /**
+   * Additional members the test can switch the request identity to with
+   * setMember — for flows where several roles act against the SAME
+   * database in turn (e.g. an administrator deletes a card, then a
+   * participant must stop seeing it). Every listed member is seeded into
+   * the users table so write paths (change_log.author_id,
+   * receipts.intake_author_id) pass their foreign keys for every role the
+   * test acts as.
+   */
+  switchableMembers?: Member[];
 }
 
 /**
@@ -47,23 +57,29 @@ export interface TestHarness {
   photoDirectory: string;
   /** Starts a real HTTP server on an ephemeral port; returns the base URL. */
   listen(): Promise<string>;
+  /**
+   * Sets the member every subsequent request is authenticated as. Useful
+   * when one test drives the same database from several roles in turn.
+   * Members switched to should be the initial member or listed in
+   * TestHarnessOptions.switchableMembers, so their users rows exist and
+   * write paths pass their foreign keys.
+   */
+  setMember(member: Member | null): void;
   /** Stops the application and releases all resources, including the database. */
   close(): Promise<void>;
 }
 
 /**
- * Inserts the substituted member into the users table so write paths
- * (projects.created_by, receipts.intake_author_id) pass their foreign keys.
- * Production gets the same row from the Telegram-integration upsert; tests
- * get it from the harness.
+ * Inserts a member into the users table so write paths
+ * (projects.created_by, receipts.intake_author_id, change_log.author_id)
+ * pass their foreign keys for that member. Production gets the same row
+ * from the Telegram-integration upsert; tests get it from the harness for
+ * the initial member and every switchable member.
  *
  * @param database The harness database to insert into.
- * @param member The member every request is authenticated as, or null.
+ * @param member The member to seed; the harness never passes null here.
  */
-function seedHarnessMember(database: AppDatabase, member: Member | null): void {
-  if (member === null) {
-    return;
-  }
+function seedHarnessMember(database: AppDatabase, member: Member): void {
   database
     .insert(users)
     .values({
@@ -77,7 +93,10 @@ function seedHarnessMember(database: AppDatabase, member: Member | null): void {
 
 /**
  * Creates a test harness with a fresh temporary database and a substituted
- * test member (see TestHarnessOptions.member).
+ * test member (see TestHarnessOptions.member). When
+ * TestHarnessOptions.switchableMembers lists further members, they are
+ * seeded too and the test may switch the acting member mid-test with
+ * setMember.
  *
  * @param options Harness options.
  * @returns The harness; call close() when the test finishes.
@@ -88,8 +107,28 @@ export function createTestHarness(options: TestHarnessOptions = {}): TestHarness
   const databasePath = path.join(temporaryDirectory, 'test.db');
   const photoDirectory = path.join(temporaryDirectory, 'photo-storage');
   const { database, close: closeDatabase } = openDatabase(databasePath);
-  seedHarnessMember(database, member);
-  const app = buildApp({ database, memberResolver: () => member, photoStorageDirectory: photoDirectory });
+
+  // Seed the initial member and every switchable member once each, so
+  // foreign keys pass for every role the test may act as.
+  const membersToSeed = new Map<number, Member>();
+  if (member !== null) {
+    membersToSeed.set(member.telegramUserId, member);
+  }
+  for (const switchableMember of options.switchableMembers ?? []) {
+    membersToSeed.set(switchableMember.telegramUserId, switchableMember);
+  }
+  for (const memberToSeed of membersToSeed.values()) {
+    seedHarnessMember(database, memberToSeed);
+  }
+
+  // The resolver reads the mutable current member, so setMember switches
+  // the acting identity for every subsequent request.
+  let currentMember: Member | null = member;
+  const app = buildApp({
+    database,
+    memberResolver: () => currentMember,
+    photoStorageDirectory: photoDirectory,
+  });
 
   return {
     app,
@@ -103,6 +142,9 @@ export function createTestHarness(options: TestHarnessOptions = {}): TestHarness
         throw new Error('Expected the server to listen on a TCP port');
       }
       return `http://127.0.0.1:${address.port}`;
+    },
+    setMember(nextMember) {
+      currentMember = nextMember;
     },
     async close() {
       await app.close();

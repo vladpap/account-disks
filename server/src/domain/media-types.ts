@@ -42,12 +42,15 @@ export interface RenameMediaTypeCommand {
 /**
  * Returns the normalized form of a media-type name.
  *
+ * Private to this module: the add and rename operations below are its only
+ * callers, so the normalization rule cannot leak into another slice.
+ *
  * @param rawName The name as submitted by the administrator.
  * @returns Trimmed name with internal whitespace runs collapsed to single
  *   spaces; case is kept (display name); whitespace-only input normalizes
  *   to the empty string.
  */
-export function normalizeMediaTypeName(rawName: string): string {
+function normalizeMediaTypeName(rawName: string): string {
   return rawName.trim().replace(/\s+/g, ' ');
 }
 
@@ -111,6 +114,9 @@ export function renameMediaType(
       .where(eq(mediaTypes.id, command.mediaTypeId))
       .get();
     if (existing === undefined) {
+      // 404 follows the path convention (see src/errors.ts): the media type
+      // is named in the request path and does not exist. The body-side
+      // reference check in domain/receipts.ts answers the same code with 400.
       throw new HttpError(
         404,
         'media_type_not_found',

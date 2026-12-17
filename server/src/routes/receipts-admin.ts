@@ -1,8 +1,8 @@
 import type { FastifyInstance } from 'fastify';
-import { z } from 'zod';
 import { requireAdmin, requireAuthenticatedMember } from '../auth/middleware.js';
 import type { AppDatabase } from '../db/client.js';
 import { deleteReceipt, restoreReceipt } from '../domain/receipts-admin.js';
+import { receiptIdParamsSchema } from './id-params.js';
 
 /**
  * Administrator card-lifecycle routes (issue #29, spec #17 stories 15–16):
@@ -17,11 +17,6 @@ import { deleteReceipt, restoreReceipt } from '../domain/receipts-admin.js';
  * delete stamp, so the admin interface sees the deletion moment (and its
  * absence after a restore).
  */
-
-/** Path-params schema for the card-admin routes; same shape as the card read. */
-const receiptIdParamsSchema = z.object({
-  id: z.coerce.number().int().min(1),
-});
 
 /**
  * Registers the administrator card-lifecycle routes (issue #29).

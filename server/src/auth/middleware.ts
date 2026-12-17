@@ -75,6 +75,8 @@ export const requireMember: preHandlerHookHandler = async (request) => {
 export const requireAdmin: preHandlerHookHandler = async (request) => {
   const member = requireAuthenticatedMember(request);
   if (!member.isAdmin) {
-    throw new HttpError(403, 'forbidden', 'Administrator role is required');
+    // The message text is pinned by test/errors.test.ts («Administrator
+    // role required»); keep the guard and the probe test in sync.
+    throw new HttpError(403, 'forbidden', 'Administrator role required');
   }
 };

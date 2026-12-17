@@ -1,16 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import type { ChangeLogEntry } from '../src/domain/change-log.js';
-import type { ReceiptCard } from '../src/domain/receipts.js';
 import { changeLog, receipts } from '../src/db/schema.js';
 import {
   FIXTURE_TIMESTAMP,
   FIXTURE_USER_ID,
-  buildIntakeForm,
   insertFixtureRows,
-  seededDiskTypeId,
+  readCardHistory,
+  recordIntakeCard,
 } from './support/fixtures.js';
-import { ADMINISTRATOR_MEMBER, TEST_MEMBER, withHarness, type TestHarness } from './support/harness.js';
+import { errorCodeOf } from './support/error-body.js';
+import { ADMINISTRATOR_MEMBER, TEST_MEMBER, withHarness } from './support/harness.js';
 
 /**
  * Change-log endpoints (issue #27, glossary: «журнал изменений»):
@@ -24,40 +24,10 @@ import { ADMINISTRATOR_MEMBER, TEST_MEMBER, withHarness, type TestHarness } from
  * survive later actions untouched.
  */
 
-/**
- * Records an intake card through the HTTP seam (POST /api/receipts).
- *
- * @param harness The test harness.
- * @param projectName Name of the new project for the intake form.
- * @param quantity Batch size of the intake.
- * @returns The created receipt card.
- */
-async function recordIntakeCard(harness: TestHarness, projectName: string, quantity = 1): Promise<ReceiptCard> {
-  const form = buildIntakeForm({
-    projectName,
-    mediaTypeId: seededDiskTypeId(harness.database),
-    quantity,
-  });
-  const response = await harness.app.inject({ method: 'POST', url: '/api/receipts', payload: form });
-  expect(response.statusCode).toBe(201);
-  return response.json() as ReceiptCard;
-}
-
-/**
- * Reads one card's change history through the HTTP seam.
- *
- * @param harness The test harness.
- * @param cardId The card whose history to read.
- * @returns The inject response.
- */
-async function readCardHistory(harness: TestHarness, cardId: number) {
-  return harness.app.inject({ method: 'GET', url: `/api/receipts/${cardId}/log` });
-}
-
 describe('receipt change history (GET /api/receipts/:id/log)', () => {
   it('shows the intake entry after a successful intake', async () => {
     await withHarness(async (harness) => {
-      const created = await recordIntakeCard(harness, 'Альфа', 2);
+      const created = await recordIntakeCard(harness, { projectName: 'Альфа', quantity: 2 });
 
       const response = await readCardHistory(harness, created.id);
 
@@ -81,7 +51,7 @@ describe('receipt change history (GET /api/receipts/:id/log)', () => {
 
   it('shows both actions after a handover, newest first', async () => {
     await withHarness(async (harness) => {
-      const card = await recordIntakeCard(harness, 'Альфа');
+      const card = await recordIntakeCard(harness, { projectName: 'Альфа' });
 
       const handoverResponse = await harness.app.inject({
         method: 'POST',
@@ -184,7 +154,7 @@ describe('receipt change history (GET /api/receipts/:id/log)', () => {
 
   it('hides a deleted card\'s history from participants with 404 receipt_not_found', async () => {
     await withHarness(async (harness) => {
-      const card = await recordIntakeCard(harness, 'Альфа');
+      const card = await recordIntakeCard(harness, { projectName: 'Альфа' });
 
       // Soft-delete the card (decision #3), stamped the same way the
       // card-read tests stamp it.
@@ -197,7 +167,7 @@ describe('receipt change history (GET /api/receipts/:id/log)', () => {
       const response = await readCardHistory(harness, card.id);
 
       expect(response.statusCode).toBe(404);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('receipt_not_found');
+      expect(errorCodeOf(response)).toBe('receipt_not_found');
     });
   });
 
@@ -206,7 +176,7 @@ describe('receipt change history (GET /api/receipts/:id/log)', () => {
       const response = await readCardHistory(harness, 999);
 
       expect(response.statusCode).toBe(404);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('receipt_not_found');
+      expect(errorCodeOf(response)).toBe('receipt_not_found');
     });
   });
 
@@ -218,7 +188,7 @@ describe('receipt change history (GET /api/receipts/:id/log)', () => {
       });
 
       expect(response.statusCode).toBe(400);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('validation_failed');
+      expect(errorCodeOf(response)).toBe('validation_failed');
     });
   });
 
@@ -227,7 +197,7 @@ describe('receipt change history (GET /api/receipts/:id/log)', () => {
       const response = await readCardHistory(harness, 1);
 
       expect(response.statusCode).toBe(401);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('unauthenticated');
+      expect(errorCodeOf(response)).toBe('unauthenticated');
     }, { member: null });
   });
 });
@@ -235,8 +205,8 @@ describe('receipt change history (GET /api/receipts/:id/log)', () => {
 describe('global change journal (GET /api/change-log)', () => {
   it('lists the entries of every card newest first for an administrator', async () => {
     await withHarness(async (harness) => {
-      const firstCard = await recordIntakeCard(harness, 'Альфа');
-      const secondCard = await recordIntakeCard(harness, 'Бета');
+      const firstCard = await recordIntakeCard(harness, { projectName: 'Альфа' });
+      const secondCard = await recordIntakeCard(harness, { projectName: 'Бета' });
 
       const response = await harness.app.inject({ method: 'GET', url: '/api/change-log' });
 
@@ -250,7 +220,7 @@ describe('global change journal (GET /api/change-log)', () => {
 
   it('includes the entries of softly deleted cards for an administrator', async () => {
     await withHarness(async (harness) => {
-      const card = await recordIntakeCard(harness, 'Альфа');
+      const card = await recordIntakeCard(harness, { projectName: 'Альфа' });
       harness.database
         .update(receipts)
         .set({ deletedAt: FIXTURE_TIMESTAMP, deletedBy: ADMINISTRATOR_MEMBER.telegramUserId })
@@ -280,7 +250,7 @@ describe('global change journal (GET /api/change-log)', () => {
       const response = await harness.app.inject({ method: 'GET', url: '/api/change-log' });
 
       expect(response.statusCode).toBe(403);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('forbidden');
+      expect(errorCodeOf(response)).toBe('forbidden');
     }, { member: TEST_MEMBER });
   });
 
@@ -289,7 +259,7 @@ describe('global change journal (GET /api/change-log)', () => {
       const response = await harness.app.inject({ method: 'GET', url: '/api/change-log' });
 
       expect(response.statusCode).toBe(401);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('unauthenticated');
+      expect(errorCodeOf(response)).toBe('unauthenticated');
     }, { member: null });
   });
 });
@@ -297,7 +267,7 @@ describe('global change journal (GET /api/change-log)', () => {
 describe('change log append-only behavior (issue #27)', () => {
   it('keeps earlier entries untouched when a new action is recorded', async () => {
     await withHarness(async (harness) => {
-      const card = await recordIntakeCard(harness, 'Альфа');
+      const card = await recordIntakeCard(harness, { projectName: 'Альфа' });
 
       const entriesAfterIntake = harness.database
         .select()

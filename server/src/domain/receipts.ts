@@ -152,13 +152,25 @@ export interface EditReceiptCommand {
   author: Member;
 }
 
-/** Narrows a stored kind string to the schema's ReceiptKind union. */
-function isReceiptKind(value: string): value is ReceiptKind {
+/**
+ * Narrows a stored kind string to the schema's ReceiptKind union.
+ *
+ * Exported next to the shared row→card mapper (toReceiptCard) below,
+ * which performs this narrowing: the check lives in one place, and a
+ * module handling a stored kind outside the mapper can reuse it instead
+ * of restating the union.
+ */
+export function isReceiptKind(value: string): value is ReceiptKind {
   return value === 'intake' || value === 'own_media';
 }
 
 /**
  * Checks that a media type exists in the reference list.
+ *
+ * The 400 status follows the request-body convention (see the note in
+ * src/errors.ts): the id arrives inside the request body, so a missing
+ * media type is a malformed request, not a missing path resource. The
+ * path-side rename answers the same code with 404 (domain/media-types.ts).
  *
  * @param database The transaction scope to work in.
  * @param mediaTypeId The media type id from the form.
@@ -235,13 +247,18 @@ function considerFieldCorrection<K extends EditableReceiptColumn>(
 }
 
 /**
- * One immutable change-log row to write (glossary: «журнал изменений»).
+ * One immutable change-log row to WRITE (glossary: «журнал изменений»).
+ *
+ * This is the insert input of insertChangeLogEntry — the write side of
+ * the log. The read side (what the API answers with) is a different
+ * shape, ChangeLogEntry in domain/change-log.ts, which adds the row id
+ * and renames timestampUtc to timestamp; the two never mix.
  *
  * Lifecycle actions (created, handed_over, deleted, restored,
  * photo_replaced) leave the per-field values null; the 'edited' action
  * carries one row per changed field with the «было → стало» values.
  */
-export interface ChangeLogEntry {
+export interface ChangeLogWriteEntry {
   /** The card the entry belongs to. */
   receiptId: number;
   /** UTC, ISO 8601 — the moment of the action. */
@@ -270,7 +287,7 @@ export interface ChangeLogEntry {
  * @param entry The entry's receipt, timestamp (UTC), author, action, and
  *   optional per-field «было → стало» values.
  */
-export function insertChangeLogEntry(database: TransactionScope, entry: ChangeLogEntry): void {
+export function insertChangeLogEntry(database: TransactionScope, entry: ChangeLogWriteEntry): void {
   database
     .insert(changeLog)
     .values({
@@ -314,11 +331,16 @@ function insertOutboxRow(
 /**
  * Maps a stored receipt row onto the public card shape.
  *
+ * The single row→card mapper of the domain: every module that answers
+ * with a card (the operations here, the admin lifecycle answers in
+ * receipts-admin.ts, the photo replacement in receipts-photo.ts) builds
+ * on it, so the card field list lives in one place and cannot drift.
+ *
  * @param row The receipt row selected from the database.
  * @returns The card body.
  * @throws If the row carries a kind the schema CHECK should have excluded.
  */
-function toReceiptCard(row: typeof receipts.$inferSelect): ReceiptCard {
+export function toReceiptCard(row: typeof receipts.$inferSelect): ReceiptCard {
   if (!isReceiptKind(row.kind)) {
     throw new Error(`Receipt ${row.id} carries an unknown kind "${row.kind}"`);
   }
@@ -578,8 +600,17 @@ export function handOverReceipt(database: AppDatabase, command: HandOverReceiptC
  *
  * `kind` is not among the correctable fields — it is immutable after
  * creation (docs/data-model.md); the route's strict body schema rejects
- * it. Soft-deleted cards carry no special rule: administrators may edit
- * them (decision #3 hides deleted cards from participants only).
+ * it. An 'own_media' card keeps intakeDate and naming empty (docs/
+ * data-model.md: intake_date is NULL only for own media, and naming is
+ * never filled for it), so an edit that provides either field is rejected
+ * with 400 validation_failed; intake cards are unaffected.
+ *
+ * Unified rule for administrator card operations (this edit, the delete/
+ * restore lifecycle in receipts-admin.ts, and the photo replacement in
+ * receipts-photo.ts): they work on deleted cards too — administrators see
+ * deleted cards, and the only operation restricted to live cards is
+ * handover, a participant action (decision #3 hides deleted cards from
+ * participants only).
  *
  * @param database The database to run the transaction on.
  * @param command The validated correction command.
@@ -588,7 +619,8 @@ export function handOverReceipt(database: AppDatabase, command: HandOverReceiptC
  *   400 "media_type_not_found" when the provided media type is not in the
  *   reference list; 400 "project_not_found" when the provided project does
  *   not exist; 400 "validation_failed" when the provided quantity is below
- *   1; any database failure rolls the whole transaction back.
+ *   1 or an own-media card is given intakeDate or naming; any database
+ *   failure rolls the whole transaction back.
  */
 export function editReceipt(database: AppDatabase, command: EditReceiptCommand): ReceiptCard {
   // Domain-level backstop for the batch-size invariant (spec #17:
@@ -610,8 +642,31 @@ export function editReceipt(database: AppDatabase, command: EditReceiptCommand):
     if (existingReceipt === undefined) {
       throw new HttpError(404, 'receipt_not_found', `Receipt ${command.receiptId} does not exist`);
     }
-    // Deleted cards carry no special rule here: administrators may edit
-    // them (decision #3 hides deleted cards from participants only).
+    // Unified administrator rule (see the docstring above): deleted cards
+    // stay editable — administrators may edit them.
+
+    // Own-media shape guard (docs/data-model.md: intake_date and naming are
+    // NULL only for 'own_media', and naming is never filled for it): an
+    // own-media card keeps both fields empty, so an edit that gives either
+    // one a value is rejected instead of breaking the shape. An empty
+    // naming normalizes to null at the route, which keeps the shape and is
+    // therefore accepted (it changes nothing).
+    if (existingReceipt.kind === 'own_media') {
+      if (command.changes.intakeDate !== undefined) {
+        throw new HttpError(
+          400,
+          'validation_failed',
+          `Receipt ${command.receiptId} is own media: intakeDate stays empty (docs/data-model.md)`,
+        );
+      }
+      if (command.changes.naming !== undefined && command.changes.naming !== null) {
+        throw new HttpError(
+          400,
+          'validation_failed',
+          `Receipt ${command.receiptId} is own media: naming stays empty (docs/data-model.md)`,
+        );
+      }
+    }
 
     // Reference checks run inside the transaction, like the creating
     // operations, so a correction can never point at a missing reference.

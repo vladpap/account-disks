@@ -1,22 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { FastifyInstance } from 'fastify';
-import { buildApp } from '../src/app.js';
-import type { Member } from '../src/auth/member.js';
-import { openDatabase, type AppDatabase } from '../src/db/client.js';
-import { users } from '../src/db/schema.js';
 import type { ChangeLogEntry } from '../src/domain/change-log.js';
 import type { AdminReceiptCard } from '../src/domain/receipts-admin.js';
 import type { InStockCounter, ReceiptCard } from '../src/domain/receipts.js';
 import type { ReceiptListResponse } from '../src/routes/receipts.js';
-import { FIXTURE_TIMESTAMP, buildIntakeForm, seededDiskTypeId } from './support/fixtures.js';
-import {
-  ADMINISTRATOR_MEMBER,
-  TEMPORARY_DIRECTORY_PREFIX,
-  TEST_MEMBER,
-} from './support/harness.js';
+import { errorCodeOf } from './support/error-body.js';
+import { recordIntakeCard } from './support/fixtures.js';
+import { ADMINISTRATOR_MEMBER, TEST_MEMBER, withHarness, type TestHarness } from './support/harness.js';
 
 /**
  * Soft delete and restore of receipt cards (issue #29, spec #17 stories
@@ -30,78 +19,10 @@ import {
  *
  * The tests run against the real application over HTTP (app.inject). The
  * flow needs the administrator and a participant to act against the SAME
- * database in turn, so these tests use a local switchable harness (see
- * createSwitchableHarness) instead of the shared single-member one.
+ * database in turn, so the tests switch the acting member mid-test with
+ * the shared harness's setMember (both members are seeded via
+ * switchableMembers).
  */
-
-/** A test harness whose authenticated member switches between requests. */
-interface SwitchableHarness {
-  /** The Fastify application under test. */
-  app: FastifyInstance;
-  /** The same Drizzle instance the application queries. */
-  database: AppDatabase;
-  /** Sets the member every subsequent request is authenticated as. */
-  actAs(member: Member | null): void;
-  /** Stops the application and releases all resources. */
-  close(): Promise<void>;
-}
-
-/**
- * Creates a harness composed like the shared one (buildApp over a temporary
- * SQLite file), with one difference: the member resolver reads a mutable
- * variable, so a test can act as the administrator and then as a participant
- * against the same database — the soft-delete/restore flow needs exactly
- * that (an admin deletes a card; a participant must stop seeing it). Both
- * test members are seeded into users so foreign keys pass for both roles.
- *
- * @returns The switchable harness; call close() when the test finishes.
- */
-function createSwitchableHarness(): SwitchableHarness {
-  let actor: Member | null = TEST_MEMBER;
-  const temporaryDirectory = mkdtempSync(path.join(tmpdir(), TEMPORARY_DIRECTORY_PREFIX));
-  const databasePath = path.join(temporaryDirectory, 'test.db');
-  const photoDirectory = path.join(temporaryDirectory, 'photo-storage');
-  const { database, close: closeDatabase } = openDatabase(databasePath);
-  for (const member of [TEST_MEMBER, ADMINISTRATOR_MEMBER]) {
-    database
-      .insert(users)
-      .values({
-        telegramUserId: member.telegramUserId,
-        firstName: 'Test Member',
-        isAdmin: member.isAdmin,
-        createdAt: FIXTURE_TIMESTAMP,
-      })
-      .run();
-  }
-  const app = buildApp({ database, memberResolver: () => actor, photoStorageDirectory: photoDirectory });
-
-  return {
-    app,
-    database,
-    actAs(member) {
-      actor = member;
-    },
-    async close() {
-      await app.close();
-      closeDatabase();
-      rmSync(temporaryDirectory, { recursive: true, force: true });
-    },
-  };
-}
-
-/**
- * Runs one test against a switchable harness and always closes it after.
- *
- * @param run The test body; receives the harness.
- */
-async function withSwitchableHarness(run: (harness: SwitchableHarness) => Promise<void>): Promise<void> {
-  const harness = createSwitchableHarness();
-  try {
-    await run(harness);
-  } finally {
-    await harness.close();
-  }
-}
 
 /**
  * Records an intake card through the HTTP seam (POST /api/receipts). The
@@ -113,33 +34,19 @@ async function withSwitchableHarness(run: (harness: SwitchableHarness) => Promis
  * @param quantity Batch size of the intake.
  * @returns The created receipt card.
  */
-async function recordIntakeCard(harness: SwitchableHarness, projectName: string, quantity = 1): Promise<ReceiptCard> {
-  const form = buildIntakeForm({
+async function recordCardWithNotes(harness: TestHarness, projectName: string, quantity = 1): Promise<ReceiptCard> {
+  return recordIntakeCard(harness, {
     projectName,
-    mediaTypeId: seededDiskTypeId(harness.database),
     quantity,
     extraFields: { naming: 'Носители заказчика', intakeNote: 'Заметка поступления' },
   });
-  const response = await harness.app.inject({ method: 'POST', url: '/api/receipts', payload: form });
-  expect(response.statusCode).toBe(201);
-  return response.json() as ReceiptCard;
-}
-
-/**
- * Reads the error code of an inject response.
- *
- * @param response The inject response carrying an error body.
- * @returns The stable machine code from body.error.code.
- */
-function errorCodeOf(response: { json(): unknown }): string {
-  return (response.json() as { error: { code: string } }).error.code;
 }
 
 describe('soft delete (DELETE /api/receipts/:id)', () => {
   it('soft-deletes a card and answers with the card and its delete stamp', async () => {
-    await withSwitchableHarness(async (harness) => {
-      harness.actAs(ADMINISTRATOR_MEMBER);
-      const card = await recordIntakeCard(harness, 'Альфа', 2);
+    await withHarness(async (harness) => {
+      harness.setMember(ADMINISTRATOR_MEMBER);
+      const card = await recordCardWithNotes(harness, 'Альфа', 2);
 
       const response = await harness.app.inject({ method: 'DELETE', url: `/api/receipts/${card.id}` });
 
@@ -149,17 +56,17 @@ describe('soft delete (DELETE /api/receipts/:id)', () => {
       const deleted = response.json() as AdminReceiptCard;
       expect(deleted).toEqual({ ...card, deletedAt: expect.any(String) });
       expect(Number.isNaN(Date.parse(deleted.deletedAt ?? ''))).toBe(false);
-    });
+    }, { switchableMembers: [ADMINISTRATOR_MEMBER] });
   });
 
   it('hides the deleted card from participants (404 on read, absent from the list)', async () => {
-    await withSwitchableHarness(async (harness) => {
-      harness.actAs(ADMINISTRATOR_MEMBER);
-      const card = await recordIntakeCard(harness, 'Бета');
+    await withHarness(async (harness) => {
+      harness.setMember(ADMINISTRATOR_MEMBER);
+      const card = await recordCardWithNotes(harness, 'Бета');
       const deleteResponse = await harness.app.inject({ method: 'DELETE', url: `/api/receipts/${card.id}` });
       expect(deleteResponse.statusCode).toBe(200);
 
-      harness.actAs(TEST_MEMBER);
+      harness.setMember(TEST_MEMBER);
       const readResponse = await harness.app.inject({ method: 'GET', url: `/api/receipts/${card.id}` });
       expect(readResponse.statusCode).toBe(404);
       expect(errorCodeOf(readResponse)).toBe('receipt_not_found');
@@ -168,13 +75,13 @@ describe('soft delete (DELETE /api/receipts/:id)', () => {
       expect(listResponse.statusCode).toBe(200);
       const listedIds = (listResponse.json() as ReceiptListResponse).receipts.map((item) => item.id);
       expect(listedIds).not.toContain(card.id);
-    });
+    }, { switchableMembers: [ADMINISTRATOR_MEMBER] });
   });
 
   it('keeps the deleted card visible to an administrator with its delete stamp', async () => {
-    await withSwitchableHarness(async (harness) => {
-      harness.actAs(ADMINISTRATOR_MEMBER);
-      const card = await recordIntakeCard(harness, 'Гамма');
+    await withHarness(async (harness) => {
+      harness.setMember(ADMINISTRATOR_MEMBER);
+      const card = await recordCardWithNotes(harness, 'Гамма');
       const deleteResponse = await harness.app.inject({ method: 'DELETE', url: `/api/receipts/${card.id}` });
       expect(deleteResponse.statusCode).toBe(200);
       const deleted = deleteResponse.json() as AdminReceiptCard;
@@ -188,13 +95,13 @@ describe('soft delete (DELETE /api/receipts/:id)', () => {
       const readResponse = await harness.app.inject({ method: 'GET', url: `/api/receipts/${card.id}` });
       expect(readResponse.statusCode).toBe(200);
       expect((readResponse.json() as ReceiptCard).id).toBe(card.id);
-    });
+    }, { switchableMembers: [ADMINISTRATOR_MEMBER] });
   });
 
   it('records a «deleted» journal entry with author and time', async () => {
-    await withSwitchableHarness(async (harness) => {
-      harness.actAs(ADMINISTRATOR_MEMBER);
-      const card = await recordIntakeCard(harness, 'Дельта');
+    await withHarness(async (harness) => {
+      harness.setMember(ADMINISTRATOR_MEMBER);
+      const card = await recordCardWithNotes(harness, 'Дельта');
       const deleteResponse = await harness.app.inject({ method: 'DELETE', url: `/api/receipts/${card.id}` });
       expect(deleteResponse.statusCode).toBe(200);
       const deleted = deleteResponse.json() as AdminReceiptCard;
@@ -213,13 +120,13 @@ describe('soft delete (DELETE /api/receipts/:id)', () => {
         oldValue: null,
         newValue: null,
       });
-    });
+    }, { switchableMembers: [ADMINISTRATOR_MEMBER] });
   });
 
   it('excludes the deleted card from the «в наличии» counter until restored', async () => {
-    await withSwitchableHarness(async (harness) => {
-      harness.actAs(ADMINISTRATOR_MEMBER);
-      const card = await recordIntakeCard(harness, 'Экватор');
+    await withHarness(async (harness) => {
+      harness.setMember(ADMINISTRATOR_MEMBER);
+      const card = await recordCardWithNotes(harness, 'Экватор');
 
       const counterBefore = async (): Promise<InStockCounter> => {
         const response = await harness.app.inject({ method: 'GET', url: '/api/receipts' });
@@ -239,13 +146,13 @@ describe('soft delete (DELETE /api/receipts/:id)', () => {
       });
       expect(restoreResponse.statusCode).toBe(200);
       expect((await counterBefore()).receiptsInStock).toBe(1);
-    });
+    }, { switchableMembers: [ADMINISTRATOR_MEMBER] });
   });
 
   it('answers 409 already_deleted when the card is already deleted', async () => {
-    await withSwitchableHarness(async (harness) => {
-      harness.actAs(ADMINISTRATOR_MEMBER);
-      const card = await recordIntakeCard(harness, 'Жемчуг');
+    await withHarness(async (harness) => {
+      harness.setMember(ADMINISTRATOR_MEMBER);
+      const card = await recordCardWithNotes(harness, 'Жемчуг');
       const deleteResponse = await harness.app.inject({ method: 'DELETE', url: `/api/receipts/${card.id}` });
       expect(deleteResponse.statusCode).toBe(200);
 
@@ -260,73 +167,73 @@ describe('soft delete (DELETE /api/receipts/:id)', () => {
         (entry) => entry.action === 'deleted',
       );
       expect(deletedEntries).toHaveLength(1);
-    });
+    }, { switchableMembers: [ADMINISTRATOR_MEMBER] });
   });
 
   it('answers 404 receipt_not_found for an unknown card id', async () => {
-    await withSwitchableHarness(async (harness) => {
-      harness.actAs(ADMINISTRATOR_MEMBER);
+    await withHarness(async (harness) => {
+      harness.setMember(ADMINISTRATOR_MEMBER);
 
       const response = await harness.app.inject({ method: 'DELETE', url: '/api/receipts/999' });
 
       expect(response.statusCode).toBe(404);
       expect(errorCodeOf(response)).toBe('receipt_not_found');
-    });
+    }, { switchableMembers: [ADMINISTRATOR_MEMBER] });
   });
 
   it('rejects a participant with 403 forbidden', async () => {
-    await withSwitchableHarness(async (harness) => {
-      harness.actAs(ADMINISTRATOR_MEMBER);
-      const card = await recordIntakeCard(harness, 'Зонт');
+    await withHarness(async (harness) => {
+      harness.setMember(ADMINISTRATOR_MEMBER);
+      const card = await recordCardWithNotes(harness, 'Зонт');
 
-      harness.actAs(TEST_MEMBER);
+      harness.setMember(TEST_MEMBER);
       const response = await harness.app.inject({ method: 'DELETE', url: `/api/receipts/${card.id}` });
 
       expect(response.statusCode).toBe(403);
       expect(errorCodeOf(response)).toBe('forbidden');
-    });
+    }, { switchableMembers: [ADMINISTRATOR_MEMBER] });
   });
 
   it('rejects an unauthenticated delete with 401', async () => {
-    await withSwitchableHarness(async (harness) => {
-      harness.actAs(null);
+    await withHarness(async (harness) => {
+      harness.setMember(null);
 
       const response = await harness.app.inject({ method: 'DELETE', url: '/api/receipts/1' });
 
       expect(response.statusCode).toBe(401);
       expect(errorCodeOf(response)).toBe('unauthenticated');
-    });
+    }, { switchableMembers: [ADMINISTRATOR_MEMBER] });
   });
 
   it('rejects a malformed card id with a validation error', async () => {
-    await withSwitchableHarness(async (harness) => {
-      harness.actAs(ADMINISTRATOR_MEMBER);
+    await withHarness(async (harness) => {
+      harness.setMember(ADMINISTRATOR_MEMBER);
 
       const response = await harness.app.inject({ method: 'DELETE', url: '/api/receipts/not-a-number' });
 
       expect(response.statusCode).toBe(400);
       expect(errorCodeOf(response)).toBe('validation_failed');
-    });
+    }, { switchableMembers: [ADMINISTRATOR_MEMBER] });
   });
 });
 
 describe('restore (POST /api/receipts/:id/restore)', () => {
   it('returns a deleted card to the registry: delete → restore → card back for participants', async () => {
-    await withSwitchableHarness(async (harness) => {
-      harness.actAs(ADMINISTRATOR_MEMBER);
-      const card = await recordIntakeCard(harness, 'Июнь', 3);
+    await withHarness(async (harness) => {
+      harness.setMember(ADMINISTRATOR_MEMBER);
+      const card = await recordCardWithNotes(harness, 'Июнь', 3);
 
       const deleteResponse = await harness.app.inject({ method: 'DELETE', url: `/api/receipts/${card.id}` });
       expect(deleteResponse.statusCode).toBe(200);
 
       // While deleted, the participant registry does not carry the card.
-      harness.actAs(TEST_MEMBER);
+      harness.setMember(TEST_MEMBER);
       const hiddenRead = await harness.app.inject({ method: 'GET', url: `/api/receipts/${card.id}` });
       expect(hiddenRead.statusCode).toBe(404);
       const hiddenList = await harness.app.inject({ method: 'GET', url: '/api/receipts' });
       expect((hiddenList.json() as ReceiptListResponse).receipts.map((item) => item.id)).not.toContain(card.id);
 
-      harness.actAs(ADMINISTRATOR_MEMBER);
+      harness.setMember(ADMINISTRATOR_MEMBER);
       const restoreResponse = await harness.app.inject({
         method: 'POST',
         url: `/api/receipts/${card.id}/restore`,
@@ -336,7 +243,7 @@ describe('restore (POST /api/receipts/:id/restore)', () => {
       // card, with the delete stamp cleared.
       expect(restoreResponse.json()).toEqual({ ...card, deletedAt: null });
 
-      harness.actAs(TEST_MEMBER);
+      harness.setMember(TEST_MEMBER);
       const restoredRead = await harness.app.inject({ method: 'GET', url: `/api/receipts/${card.id}` });
       expect(restoredRead.statusCode).toBe(200);
       expect(restoredRead.json()).toEqual(card);
@@ -346,13 +253,13 @@ describe('restore (POST /api/receipts/:id/restore)', () => {
       );
       expect(restoredItem).toBeDefined();
       expect(restoredItem!.deletedAt).toBeNull();
-    });
+    }, { switchableMembers: [ADMINISTRATOR_MEMBER] });
   });
 
   it('records a «restored» journal entry with author and time', async () => {
-    await withSwitchableHarness(async (harness) => {
-      harness.actAs(ADMINISTRATOR_MEMBER);
-      const card = await recordIntakeCard(harness, 'Ключ');
+    await withHarness(async (harness) => {
+      harness.setMember(ADMINISTRATOR_MEMBER);
+      const card = await recordCardWithNotes(harness, 'Ключ');
       const deleteResponse = await harness.app.inject({ method: 'DELETE', url: `/api/receipts/${card.id}` });
       expect(deleteResponse.statusCode).toBe(200);
 
@@ -377,13 +284,13 @@ describe('restore (POST /api/receipts/:id/restore)', () => {
       expect(Number.isNaN(Date.parse(restoredEntry!.timestamp))).toBe(false);
       // The journal only grows: the «deleted» entry survives the restore.
       expect(entries.some((entry) => entry.action === 'deleted')).toBe(true);
-    });
+    }, { switchableMembers: [ADMINISTRATOR_MEMBER] });
   });
 
   it('answers 409 card_not_deleted when the card is not deleted', async () => {
-    await withSwitchableHarness(async (harness) => {
-      harness.actAs(ADMINISTRATOR_MEMBER);
-      const card = await recordIntakeCard(harness, 'Ластик');
+    await withHarness(async (harness) => {
+      harness.setMember(ADMINISTRATOR_MEMBER);
+      const card = await recordCardWithNotes(harness, 'Ластик');
 
       const response = await harness.app.inject({ method: 'POST', url: `/api/receipts/${card.id}/restore` });
 
@@ -396,54 +303,54 @@ describe('restore (POST /api/receipts/:id/restore)', () => {
         (entry) => entry.action === 'restored',
       );
       expect(restoredEntries).toHaveLength(0);
-    });
+    }, { switchableMembers: [ADMINISTRATOR_MEMBER] });
   });
 
   it('answers 404 receipt_not_found for an unknown card id', async () => {
-    await withSwitchableHarness(async (harness) => {
-      harness.actAs(ADMINISTRATOR_MEMBER);
+    await withHarness(async (harness) => {
+      harness.setMember(ADMINISTRATOR_MEMBER);
 
       const response = await harness.app.inject({ method: 'POST', url: '/api/receipts/999/restore' });
 
       expect(response.statusCode).toBe(404);
       expect(errorCodeOf(response)).toBe('receipt_not_found');
-    });
+    }, { switchableMembers: [ADMINISTRATOR_MEMBER] });
   });
 
   it('rejects a participant with 403 forbidden', async () => {
-    await withSwitchableHarness(async (harness) => {
-      harness.actAs(ADMINISTRATOR_MEMBER);
-      const card = await recordIntakeCard(harness, 'Мост');
+    await withHarness(async (harness) => {
+      harness.setMember(ADMINISTRATOR_MEMBER);
+      const card = await recordCardWithNotes(harness, 'Мост');
       const deleteResponse = await harness.app.inject({ method: 'DELETE', url: `/api/receipts/${card.id}` });
       expect(deleteResponse.statusCode).toBe(200);
 
-      harness.actAs(TEST_MEMBER);
+      harness.setMember(TEST_MEMBER);
       const response = await harness.app.inject({ method: 'POST', url: `/api/receipts/${card.id}/restore` });
 
       expect(response.statusCode).toBe(403);
       expect(errorCodeOf(response)).toBe('forbidden');
-    });
+    }, { switchableMembers: [ADMINISTRATOR_MEMBER] });
   });
 
   it('rejects an unauthenticated restore with 401', async () => {
-    await withSwitchableHarness(async (harness) => {
-      harness.actAs(null);
+    await withHarness(async (harness) => {
+      harness.setMember(null);
 
       const response = await harness.app.inject({ method: 'POST', url: '/api/receipts/1/restore' });
 
       expect(response.statusCode).toBe(401);
       expect(errorCodeOf(response)).toBe('unauthenticated');
-    });
+    }, { switchableMembers: [ADMINISTRATOR_MEMBER] });
   });
 
   it('rejects a malformed card id with a validation error', async () => {
-    await withSwitchableHarness(async (harness) => {
-      harness.actAs(ADMINISTRATOR_MEMBER);
+    await withHarness(async (harness) => {
+      harness.setMember(ADMINISTRATOR_MEMBER);
 
       const response = await harness.app.inject({ method: 'POST', url: '/api/receipts/not-a-number/restore' });
 
       expect(response.statusCode).toBe(400);
       expect(errorCodeOf(response)).toBe('validation_failed');
-    });
+    }, { switchableMembers: [ADMINISTRATOR_MEMBER] });
   });
 });

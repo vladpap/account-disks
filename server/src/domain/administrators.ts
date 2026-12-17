@@ -25,6 +25,14 @@ export interface AdministratorSummary {
   isAdmin: boolean;
 }
 
+/**
+ * The smallest administrator count the system may keep after a revoke:
+ * the issue #20 invariant «в системе всегда остаётся хотя бы один
+ * администратор» forbids dropping below one, so a revoke that would bring
+ * the count to this number or less is rejected.
+ */
+const MINIMUM_ADMINISTRATOR_COUNT = 1;
+
 /** Command inputs for granting the administrator role (issue #31). */
 export interface GrantAdministratorCommand {
   /** Telegram user id to promote; may be unknown to the users table. */
@@ -64,6 +72,12 @@ export function listAdministrators(database: AppDatabase): AdministratorSummary[
  * nothing when the user is already an administrator (a success no-op).
  * An existing user's display name is never overwritten — granting is a
  * role change, not a profile edit.
+ *
+ * Identity verification note: verifying that a Telegram user id actually
+ * belongs to the person behind it is the Telegram-integration slice's job
+ * (spec #17, Out of Scope). Until that slice lands, grants act on trusted
+ * administrator input — the submitted id is taken as it comes, without
+ * checking it against Telegram.
  *
  * @param database The database to write through.
  * @param command The Telegram user id, display name for a new row, and the
@@ -150,7 +164,7 @@ export function revokeAdministrator(database: AppDatabase, telegramUserId: numbe
       .from(users)
       .where(eq(users.isAdmin, true))
       .get()!.value;
-    if (administratorCount <= 1) {
+    if (administratorCount <= MINIMUM_ADMINISTRATOR_COUNT) {
       throw new HttpError(
         409,
         'last_administrator',

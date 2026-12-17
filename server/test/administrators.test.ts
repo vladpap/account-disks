@@ -17,6 +17,8 @@
 import { describe, it, expect } from 'vitest';
 import { count, eq } from 'drizzle-orm';
 import { ADMINISTRATOR_MEMBER, TEST_MEMBER, withHarness } from './support/harness.js';
+import { withEnvironmentVariables } from './support/environment.js';
+import { errorCodeOf, type ErrorBody } from './support/error-body.js';
 import { FIXTURE_USER_ID, seedFixtureUser } from './support/fixtures.js';
 import type { AppDatabase } from '../src/db/client.js';
 import { users } from '../src/db/schema.js';
@@ -37,35 +39,6 @@ const UNKNOWN_USER_TELEGRAM_ID = 47119999;
 
 /** One entry of the administrator list response (issue #31). */
 type AdministratorListEntry = AdministratorSummary;
-
-/**
- * Runs a test body with the first-administrator seed environment set, so
- * openDatabase (called by createTestHarness) seeds the administrator.
- * Restores the previous environment afterwards, like schema.test.ts does.
- *
- * @param run The test body to run with the seed environment active.
- * @returns Whatever the test body resolves to.
- */
-async function withSeededAdministratorEnvironment<T>(run: () => Promise<T>): Promise<T> {
-  const previousTelegramId = process.env[ADMIN_TELEGRAM_ID_VARIABLE];
-  const previousFirstName = process.env[ADMIN_FIRST_NAME_VARIABLE];
-  process.env[ADMIN_TELEGRAM_ID_VARIABLE] = String(SEED_ADMIN_TELEGRAM_ID);
-  process.env[ADMIN_FIRST_NAME_VARIABLE] = SEED_ADMIN_FIRST_NAME;
-  try {
-    return await run();
-  } finally {
-    if (previousTelegramId === undefined) {
-      delete process.env[ADMIN_TELEGRAM_ID_VARIABLE];
-    } else {
-      process.env[ADMIN_TELEGRAM_ID_VARIABLE] = previousTelegramId;
-    }
-    if (previousFirstName === undefined) {
-      delete process.env[ADMIN_FIRST_NAME_VARIABLE];
-    } else {
-      process.env[ADMIN_FIRST_NAME_VARIABLE] = previousFirstName;
-    }
-  }
-}
 
 /**
  * Inserts an additional administrator directly into the database, so tests
@@ -123,8 +96,8 @@ describe('administrator list (GET /api/admins)', () => {
     await withHarness(async (harness) => {
       const response = await harness.app.inject({ method: 'GET', url: '/api/admins' });
       expect(response.statusCode).toBe(403);
-      expect(response.json() as { error: { code: string } }).toEqual({
-        error: { code: 'forbidden', message: 'Administrator role is required' },
+      expect(response.json() as ErrorBody).toEqual({
+        error: { code: 'forbidden', message: 'Administrator role required' },
       });
     });
   });
@@ -134,7 +107,7 @@ describe('administrator list (GET /api/admins)', () => {
       async (harness) => {
         const response = await harness.app.inject({ method: 'GET', url: '/api/admins' });
         expect(response.statusCode).toBe(401);
-        expect((response.json() as { error: { code: string } }).error.code).toBe('unauthenticated');
+        expect(errorCodeOf(response)).toBe('unauthenticated');
       },
       { member: null },
     );
@@ -173,22 +146,27 @@ describe('administrator list (GET /api/admins)', () => {
   });
 
   it('lists the first administrator seeded from the environment', async () => {
-    await withSeededAdministratorEnvironment(async () => {
-      await withHarness(
-        async (harness) => {
-          const response = await harness.app.inject({ method: 'GET', url: '/api/admins' });
-          expect(response.statusCode).toBe(200);
-          const entries = response.json() as AdministratorListEntry[];
-          expect(entries).toContainEqual({
-            telegramUserId: SEED_ADMIN_TELEGRAM_ID,
-            firstName: SEED_ADMIN_FIRST_NAME,
-            isAdmin: true,
-          });
-          expect(readIsAdmin(harness.database, SEED_ADMIN_TELEGRAM_ID)).toBe(true);
-        },
-        { member: ADMINISTRATOR_MEMBER },
-      );
-    });
+    await withEnvironmentVariables(
+      {
+        [ADMIN_TELEGRAM_ID_VARIABLE]: String(SEED_ADMIN_TELEGRAM_ID),
+        [ADMIN_FIRST_NAME_VARIABLE]: SEED_ADMIN_FIRST_NAME,
+      },
+      () =>
+        withHarness(
+          async (harness) => {
+            const response = await harness.app.inject({ method: 'GET', url: '/api/admins' });
+            expect(response.statusCode).toBe(200);
+            const entries = response.json() as AdministratorListEntry[];
+            expect(entries).toContainEqual({
+              telegramUserId: SEED_ADMIN_TELEGRAM_ID,
+              firstName: SEED_ADMIN_FIRST_NAME,
+              isAdmin: true,
+            });
+            expect(readIsAdmin(harness.database, SEED_ADMIN_TELEGRAM_ID)).toBe(true);
+          },
+          { member: ADMINISTRATOR_MEMBER },
+        ),
+    );
   });
 });
 
@@ -201,7 +179,7 @@ describe('administrator grant (POST /api/admins)', () => {
         payload: { telegramUserId: UNKNOWN_USER_TELEGRAM_ID, firstName: 'New Admin' },
       });
       expect(response.statusCode).toBe(403);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('forbidden');
+      expect(errorCodeOf(response)).toBe('forbidden');
       // The rejected grant changed nothing: no user row was created.
       const createdRow = harness.database
         .select({ telegramUserId: users.telegramUserId })
@@ -221,7 +199,7 @@ describe('administrator grant (POST /api/admins)', () => {
           payload: { telegramUserId: UNKNOWN_USER_TELEGRAM_ID, firstName: 'New Admin' },
         });
         expect(response.statusCode).toBe(401);
-        expect((response.json() as { error: { code: string } }).error.code).toBe('unauthenticated');
+        expect(errorCodeOf(response)).toBe('unauthenticated');
       },
       { member: null },
     );
@@ -329,7 +307,7 @@ describe('administrator grant (POST /api/admins)', () => {
         for (const body of invalidBodies) {
           const response = await harness.app.inject({ method: 'POST', url: '/api/admins', payload: body });
           expect(response.statusCode).toBe(400);
-          expect((response.json() as { error: { code: string } }).error.code).toBe('validation_failed');
+          expect(errorCodeOf(response)).toBe('validation_failed');
         }
         expect(countAdministrators(harness.database)).toBe(1);
       },
@@ -346,7 +324,7 @@ describe('administrator revoke (DELETE /api/admins/:telegramUserId)', () => {
         url: `/api/admins/${ADMINISTRATOR_MEMBER.telegramUserId}`,
       });
       expect(response.statusCode).toBe(403);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('forbidden');
+      expect(errorCodeOf(response)).toBe('forbidden');
       // The rejected revoke changed nothing: the member is still not an
       // administrator (the participant harness has no administrators at
       // all).
@@ -363,7 +341,7 @@ describe('administrator revoke (DELETE /api/admins/:telegramUserId)', () => {
           url: `/api/admins/${ADMINISTRATOR_MEMBER.telegramUserId}`,
         });
         expect(response.statusCode).toBe(401);
-        expect((response.json() as { error: { code: string } }).error.code).toBe('unauthenticated');
+        expect(errorCodeOf(response)).toBe('unauthenticated');
       },
       { member: null },
     );
@@ -377,7 +355,7 @@ describe('administrator revoke (DELETE /api/admins/:telegramUserId)', () => {
           url: `/api/admins/${UNKNOWN_USER_TELEGRAM_ID}`,
         });
         expect(response.statusCode).toBe(404);
-        expect((response.json() as { error: { code: string } }).error.code).toBe('user_not_found');
+        expect(errorCodeOf(response)).toBe('user_not_found');
       },
       { member: ADMINISTRATOR_MEMBER },
     );
@@ -392,7 +370,7 @@ describe('administrator revoke (DELETE /api/admins/:telegramUserId)', () => {
           url: `/api/admins/${FIXTURE_USER_ID}`,
         });
         expect(response.statusCode).toBe(409);
-        expect((response.json() as { error: { code: string } }).error.code).toBe('not_an_administrator');
+        expect(errorCodeOf(response)).toBe('not_an_administrator');
       },
       { member: ADMINISTRATOR_MEMBER },
     );
@@ -444,7 +422,7 @@ describe('administrator revoke (DELETE /api/admins/:telegramUserId)', () => {
           url: `/api/admins/${ADMINISTRATOR_MEMBER.telegramUserId}`,
         });
         expect(response.statusCode).toBe(409);
-        expect((response.json() as { error: { code: string } }).error.code).toBe('last_administrator');
+        expect(errorCodeOf(response)).toBe('last_administrator');
         expect(readIsAdmin(harness.database, ADMINISTRATOR_MEMBER.telegramUserId)).toBe(true);
 
         const listResponse = await harness.app.inject({ method: 'GET', url: '/api/admins' });
@@ -462,7 +440,7 @@ describe('administrator revoke (DELETE /api/admins/:telegramUserId)', () => {
       async (harness) => {
         const response = await harness.app.inject({ method: 'DELETE', url: '/api/admins/not-a-number' });
         expect(response.statusCode).toBe(400);
-        expect((response.json() as { error: { code: string } }).error.code).toBe('validation_failed');
+        expect(errorCodeOf(response)).toBe('validation_failed');
       },
       { member: ADMINISTRATOR_MEMBER },
     );

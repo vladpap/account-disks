@@ -12,13 +12,14 @@ import {
   FIXTURE_USER_ID,
   MINIMAL_JPEG_BYTES,
   MINIMAL_PNG_BYTES,
-  buildIntakeForm,
   buildOwnMediaForm,
   listFilesUnder,
+  recordIntakeCard,
   seedFixtureUser,
   seedProject,
   seededDiskTypeId,
 } from './support/fixtures.js';
+import { errorCodeOf } from './support/error-body.js';
 import { ADMINISTRATOR_MEMBER, withHarness, type TestHarness } from './support/harness.js';
 
 /**
@@ -29,9 +30,11 @@ import { ADMINISTRATOR_MEMBER, withHarness, type TestHarness } from './support/h
  * change-log entry (field «photo», «было → стало» paths) in one
  * transaction. The old file is removed from disk after the commit; a
  * failed transaction removes the freshly written file instead.
- * Administrators only (403 for participants); missing and deleted cards
- * answer 404 "receipt_not_found"; a card without a photo (own media may
- * have none) gets one, with oldValue null.
+ * Administrators only (403 for participants); a missing card answers
+ * 404 "receipt_not_found", while a soft-deleted card accepts the
+ * replacement (administrator card operations work on deleted cards — the
+ * unified rule stated in domain/receipts.ts editReceipt); a card without
+ * a photo (own media may have none) gets one, with oldValue null.
  */
 
 /**
@@ -45,30 +48,6 @@ function buildPhotoReplacementForm(photo: Blob, filename: string): FormData {
   const form = new FormData();
   form.append('photo', photo, filename);
   return form;
-}
-
-/**
- * Creates an intake card with the default minimal-jpeg photo through the
- * public API.
- *
- * @param harness The harness to create the card in.
- * @param projectName Name of the project the card is created for.
- * @returns The created card body.
- * @throws Fails the test when the intake itself is rejected.
- */
-async function createIntakeCardWithPhoto(harness: TestHarness, projectName: string): Promise<ReceiptCard> {
-  const form = buildIntakeForm({
-    projectName,
-    mediaTypeId: seededDiskTypeId(harness.database),
-    quantity: 3,
-  });
-  const response = await harness.app.inject({
-    method: 'POST',
-    url: '/api/receipts',
-    payload: form,
-  });
-  expect(response.statusCode).toBe(201);
-  return response.json() as ReceiptCard;
 }
 
 /**
@@ -139,7 +118,7 @@ async function readPhotoReplacementLogEntry(harness: TestHarness, receiptId: num
 describe('receipt photo replacement (POST /api/receipts/:id/photo)', () => {
   it('replaces the photo: new file under the current month, old file gone, card and log updated', async () => {
     await withHarness(async (harness) => {
-      const card = await createIntakeCardWithPhoto(harness, 'Альфа');
+      const card = await recordIntakeCard(harness, { projectName: 'Альфа', quantity: 3 });
       const oldPhotoPath = card.photoPath!;
       const oldPhotoAbsolute = path.join(harness.photoDirectory, oldPhotoPath);
       expect(existsSync(oldPhotoAbsolute)).toBe(true);
@@ -215,7 +194,7 @@ describe('receipt photo replacement (POST /api/receipts/:id/photo)', () => {
 
   it('rejects a photo larger than 10 MB and leaves the card and its files untouched', async () => {
     await withHarness(async (harness) => {
-      const card = await createIntakeCardWithPhoto(harness, 'Альфа');
+      const card = await recordIntakeCard(harness, { projectName: 'Альфа', quantity: 3 });
       const oversizedPhoto = Buffer.concat([
         Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
         Buffer.alloc(MAX_PHOTO_BYTES + 1 - 4),
@@ -228,8 +207,7 @@ describe('receipt photo replacement (POST /api/receipts/:id/photo)', () => {
       });
 
       expect(response.statusCode).toBe(413);
-      const body = response.json() as { error: { code: string } };
-      expect(body.error.code).toBe('photo_too_large');
+      expect(errorCodeOf(response)).toBe('photo_too_large');
 
       // The rejected attempt wrote nothing: the old photo is still the
       // card's photo, its file is untouched, and no log entry appeared.
@@ -251,7 +229,7 @@ describe('receipt photo replacement (POST /api/receipts/:id/photo)', () => {
 
   it('rejects a photo that is neither jpeg nor png and leaves the card untouched', async () => {
     await withHarness(async (harness) => {
-      const card = await createIntakeCardWithPhoto(harness, 'Альфа');
+      const card = await recordIntakeCard(harness, { projectName: 'Альфа', quantity: 3 });
       // A GIF signature, even though the part claims to be a jpeg.
       const gifBytes = Buffer.from('GIF89a not a jpeg or a png');
 
@@ -262,8 +240,7 @@ describe('receipt photo replacement (POST /api/receipts/:id/photo)', () => {
       });
 
       expect(response.statusCode).toBe(400);
-      const body = response.json() as { error: { code: string } };
-      expect(body.error.code).toBe('photo_unsupported_type');
+      expect(errorCodeOf(response)).toBe('photo_unsupported_type');
 
       const receiptRows = harness.database
         .select()
@@ -277,7 +254,7 @@ describe('receipt photo replacement (POST /api/receipts/:id/photo)', () => {
 
   it('rejects a replacement without a photo part', async () => {
     await withHarness(async (harness) => {
-      const card = await createIntakeCardWithPhoto(harness, 'Альфа');
+      const card = await recordIntakeCard(harness, { projectName: 'Альфа', quantity: 3 });
       const form = new FormData();
       form.append('note', 'no photo here');
 
@@ -288,8 +265,7 @@ describe('receipt photo replacement (POST /api/receipts/:id/photo)', () => {
       });
 
       expect(response.statusCode).toBe(400);
-      const body = response.json() as { error: { code: string } };
-      expect(body.error.code).toBe('photo_required');
+      expect(errorCodeOf(response)).toBe('photo_required');
       expect(listFilesUnder(harness.photoDirectory)).toEqual([card.photoPath]);
     }, { member: ADMINISTRATOR_MEMBER });
   });
@@ -298,7 +274,7 @@ describe('receipt photo replacement (POST /api/receipts/:id/photo)', () => {
     await withHarness(async (harness) => {
       // The default harness member is a participant; the card is created
       // by that participant.
-      const card = await createIntakeCardWithPhoto(harness, 'Альфа');
+      const card = await recordIntakeCard(harness, { projectName: 'Альфа', quantity: 3 });
 
       const response = await harness.app.inject({
         method: 'POST',
@@ -307,8 +283,7 @@ describe('receipt photo replacement (POST /api/receipts/:id/photo)', () => {
       });
 
       expect(response.statusCode).toBe(403);
-      const body = response.json() as { error: { code: string } };
-      expect(body.error.code).toBe('forbidden');
+      expect(errorCodeOf(response)).toBe('forbidden');
 
       // The refusal changed nothing: card, files, and log are untouched.
       const receiptRows = harness.database
@@ -336,8 +311,7 @@ describe('receipt photo replacement (POST /api/receipts/:id/photo)', () => {
       });
 
       expect(response.statusCode).toBe(401);
-      const body = response.json() as { error: { code: string } };
-      expect(body.error.code).toBe('unauthenticated');
+      expect(errorCodeOf(response)).toBe('unauthenticated');
     }, { member: null });
   });
 
@@ -350,8 +324,7 @@ describe('receipt photo replacement (POST /api/receipts/:id/photo)', () => {
       });
 
       expect(response.statusCode).toBe(404);
-      const body = response.json() as { error: { code: string } };
-      expect(body.error.code).toBe('receipt_not_found');
+      expect(errorCodeOf(response)).toBe('receipt_not_found');
 
       // The file written before the transaction was rolled back: the
       // rejected replacement leaves no orphan behind.
@@ -359,12 +332,14 @@ describe('receipt photo replacement (POST /api/receipts/:id/photo)', () => {
     }, { member: ADMINISTRATOR_MEMBER });
   });
 
-  it('refuses a softly deleted card with 404 receipt_not_found', async () => {
+  it('accepts a replacement on a softly deleted card (administrator rule)', async () => {
     await withHarness(async (harness) => {
-      const card = await createIntakeCardWithPhoto(harness, 'Альфа');
+      const card = await recordIntakeCard(harness, { projectName: 'Альфа', quantity: 3 });
 
-      // Soft-delete the card the way the read tests do (decision #3); a
-      // deleted card is out of the registry, so it accepts no replacement.
+      // Soft-delete the card the way the read tests do (decision #3).
+      // Administrator card operations work on deleted cards: the only
+      // live-card rule is handover, a participant action (the unified
+      // rule stated in domain/receipts.ts editReceipt).
       harness.database
         .update(receipts)
         .set({ deletedAt: FIXTURE_TIMESTAMP, deletedBy: ADMINISTRATOR_MEMBER.telegramUserId })
@@ -377,19 +352,24 @@ describe('receipt photo replacement (POST /api/receipts/:id/photo)', () => {
         payload: buildPhotoReplacementForm(new Blob([MINIMAL_PNG_BYTES], { type: 'image/png' }), 'photo.png'),
       });
 
-      expect(response.statusCode).toBe(404);
-      const body = response.json() as { error: { code: string } };
-      expect(body.error.code).toBe('receipt_not_found');
+      expect(response.statusCode).toBe(200);
+      const replacedCard = response.json() as ReceiptCard;
+      expect(replacedCard.photoPath).toMatch(/^photos\/\d{4}-\d{2}\/[0-9a-f-]{36}\.png$/);
 
-      // Nothing changed: the old photo is still referenced and on disk,
-      // the rolled-back replacement left no new file.
+      // The replacement landed: the new file is on disk, the old one is
+      // gone, and the card keeps its delete stamp — a replacement does
+      // not resurrect the card.
+      expect(listFilesUnder(harness.photoDirectory)).toEqual([replacedCard.photoPath]);
       const receiptRows = harness.database
         .select()
         .from(receipts)
         .where(eq(receipts.id, card.id))
         .all();
-      expect(receiptRows[0]!.photoPath).toBe(card.photoPath);
-      expect(listFilesUnder(harness.photoDirectory)).toEqual([card.photoPath]);
+      expect(receiptRows[0]!.photoPath).toBe(replacedCard.photoPath);
+      expect(receiptRows[0]!.deletedAt).toBe(FIXTURE_TIMESTAMP);
+
+      const logEntry = await readPhotoReplacementLogEntry(harness, card.id);
+      expect(logEntry.action).toBe('photo_replaced');
     }, { member: ADMINISTRATOR_MEMBER });
   });
 
@@ -454,8 +434,7 @@ describe('receipt photo replacement (POST /api/receipts/:id/photo)', () => {
       });
 
       expect(response.statusCode).toBe(500);
-      const body = response.json() as { error: { code: string } };
-      expect(body.error.code).toBe('internal_error');
+      expect(errorCodeOf(response)).toBe('internal_error');
 
       // The rollback removed the new file and left the old state intact.
       expect(listFilesUnder(harness.photoDirectory)).toEqual([oldPhotoPath]);

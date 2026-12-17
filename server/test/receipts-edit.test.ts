@@ -6,10 +6,14 @@ import { changeLog, mediaTypes, outbox, receipts } from '../src/db/schema.js';
 import {
   FIXTURE_TIMESTAMP,
   buildIntakeForm,
+  buildOwnMediaForm,
   insertFixtureRows,
+  readCardHistory,
+  seedFixtureUser,
   seedProject,
   seededDiskTypeId,
 } from './support/fixtures.js';
+import { errorCodeOf } from './support/error-body.js';
 import { ADMINISTRATOR_MEMBER, TEST_MEMBER, withHarness, type TestHarness } from './support/harness.js';
 
 /**
@@ -25,11 +29,6 @@ import { ADMINISTRATOR_MEMBER, TEST_MEMBER, withHarness, type TestHarness } from
  * administrators (decision #3 hides them from participants only).
  */
 
-/** The error code of an error response body. */
-interface ErrorBody {
-  error: { code: string };
-}
-
 /**
  * Patches a card through the HTTP seam (PATCH /api/receipts/:id).
  *
@@ -40,18 +39,6 @@ interface ErrorBody {
  */
 async function patchCard(harness: TestHarness, cardId: number, body: Record<string, unknown>) {
   return harness.app.inject({ method: 'PATCH', url: `/api/receipts/${cardId}`, payload: body });
-}
-
-/**
- * Reads a card's change history through the HTTP seam
- * (GET /api/receipts/:id/log, issue #27).
- *
- * @param harness The test harness.
- * @param cardId The card whose history to read.
- * @returns The inject response.
- */
-async function readCardHistory(harness: TestHarness, cardId: number) {
-  return harness.app.inject({ method: 'GET', url: `/api/receipts/${cardId}/log` });
 }
 
 /**
@@ -242,7 +229,7 @@ describe('receipt correction (PATCH /api/receipts/:id)', () => {
       const response = await patchCard(harness, rows.receiptId, { quantity: 0 });
 
       expect(response.statusCode).toBe(400);
-      expect((response.json() as ErrorBody).error.code).toBe('validation_failed');
+      expect(errorCodeOf(response)).toBe('validation_failed');
       const storedRows = harness.database
         .select()
         .from(receipts)
@@ -290,7 +277,7 @@ describe('receipt correction (PATCH /api/receipts/:id)', () => {
       const response = await patchCard(harness, rows.receiptId, { mediaTypeId: 999 });
 
       expect(response.statusCode).toBe(400);
-      expect((response.json() as ErrorBody).error.code).toBe('media_type_not_found');
+      expect(errorCodeOf(response)).toBe('media_type_not_found');
       const logRows = harness.database
         .select()
         .from(changeLog)
@@ -332,7 +319,7 @@ describe('receipt correction (PATCH /api/receipts/:id)', () => {
       const response = await patchCard(harness, rows.receiptId, { projectId: 999 });
 
       expect(response.statusCode).toBe(400);
-      expect((response.json() as ErrorBody).error.code).toBe('project_not_found');
+      expect(errorCodeOf(response)).toBe('project_not_found');
       const logRows = harness.database
         .select()
         .from(changeLog)
@@ -382,7 +369,73 @@ describe('receipt correction (PATCH /api/receipts/:id)', () => {
       const response = await patchCard(harness, rows.receiptId, { intakeDate: '15.01.2026' });
 
       expect(response.statusCode).toBe(400);
-      expect((response.json() as ErrorBody).error.code).toBe('validation_failed');
+      expect(errorCodeOf(response)).toBe('validation_failed');
+    }, { member: ADMINISTRATOR_MEMBER });
+  });
+
+  it('rejects setting the intake fields of an own-media card — they stay empty', async () => {
+    await withHarness(async (harness) => {
+      seedFixtureUser(harness.database);
+      const projectId = seedProject(harness.database, 'Альфа');
+
+      // Own media is born with no intake date and no naming (docs/
+      // data-model.md: intake_date is NULL only for own media, and naming
+      // is never filled for it).
+      const form = buildOwnMediaForm({
+        projectId,
+        mediaTypeId: seededDiskTypeId(harness.database),
+        quantity: 1,
+      });
+      const createResponse = await harness.app.inject({
+        method: 'POST',
+        url: '/api/receipts/own-media',
+        payload: form,
+      });
+      expect(createResponse.statusCode).toBe(201);
+      const card = createResponse.json() as ReceiptCard;
+      expect(card.kind).toBe('own_media');
+      expect(card.intakeDate).toBeNull();
+      expect(card.naming).toBeNull();
+
+      // An edit that gives the own-media card an intake date is rejected...
+      const intakeDateResponse = await patchCard(harness, card.id, { intakeDate: '2026-01-15' });
+      expect(intakeDateResponse.statusCode).toBe(400);
+      expect(errorCodeOf(intakeDateResponse)).toBe('validation_failed');
+
+      // ...and so is one that gives it naming.
+      const namingResponse = await patchCard(harness, card.id, { naming: 'именование заказчика' });
+      expect(namingResponse.statusCode).toBe(400);
+      expect(errorCodeOf(namingResponse)).toBe('validation_failed');
+
+      // The rejected edits wrote nothing: the card keeps its own-media
+      // shape and the journal holds no «edited» rows.
+      const storedRows = harness.database
+        .select()
+        .from(receipts)
+        .where(eq(receipts.id, card.id))
+        .all();
+      expect(storedRows[0]!.intakeDate).toBeNull();
+      expect(storedRows[0]!.naming).toBeNull();
+      const history = (await readCardHistory(harness, card.id)).json() as ChangeLogEntry[];
+      expect(history.filter((entry) => entry.action === 'edited')).toHaveLength(0);
+    }, { member: ADMINISTRATOR_MEMBER });
+  });
+
+  it('lets an administrator set the intake fields of an intake card', async () => {
+    await withHarness(async (harness) => {
+      const rows = insertFixtureRows(harness.database);
+
+      // Intake cards are unaffected by the own-media shape rule: the
+      // administrator may set (and later correct) intakeDate and naming.
+      const response = await patchCard(harness, rows.receiptId, {
+        intakeDate: '2026-01-15',
+        naming: 'именование заказчика',
+      });
+
+      expect(response.statusCode).toBe(200);
+      const correctedCard = response.json() as ReceiptCard;
+      expect(correctedCard.intakeDate).toBe('2026-01-15');
+      expect(correctedCard.naming).toBe('именование заказчика');
     }, { member: ADMINISTRATOR_MEMBER });
   });
 
@@ -393,7 +446,7 @@ describe('receipt correction (PATCH /api/receipts/:id)', () => {
       const response = await patchCard(harness, rows.receiptId, { kind: 'own_media' });
 
       expect(response.statusCode).toBe(400);
-      expect((response.json() as ErrorBody).error.code).toBe('validation_failed');
+      expect(errorCodeOf(response)).toBe('validation_failed');
       const storedRows = harness.database
         .select()
         .from(receipts)
@@ -422,7 +475,7 @@ describe('receipt correction (PATCH /api/receipts/:id)', () => {
       ]) {
         const response = await patchCard(harness, rows.receiptId, body);
         expect(response.statusCode).toBe(400);
-        expect((response.json() as ErrorBody).error.code).toBe('validation_failed');
+        expect(errorCodeOf(response)).toBe('validation_failed');
       }
     }, { member: ADMINISTRATOR_MEMBER });
   });
@@ -434,7 +487,7 @@ describe('receipt correction (PATCH /api/receipts/:id)', () => {
       const response = await patchCard(harness, rows.receiptId, {});
 
       expect(response.statusCode).toBe(400);
-      expect((response.json() as ErrorBody).error.code).toBe('validation_failed');
+      expect(errorCodeOf(response)).toBe('validation_failed');
     }, { member: ADMINISTRATOR_MEMBER });
   });
 
@@ -524,7 +577,7 @@ describe('receipt correction (PATCH /api/receipts/:id)', () => {
       const response = await patchCard(harness, rows.receiptId, { quantity: 5 });
 
       expect(response.statusCode).toBe(403);
-      expect((response.json() as ErrorBody).error.code).toBe('forbidden');
+      expect(errorCodeOf(response)).toBe('forbidden');
       // The card and the journal are untouched.
       const storedRows = harness.database
         .select()
@@ -546,7 +599,7 @@ describe('receipt correction (PATCH /api/receipts/:id)', () => {
       const response = await patchCard(harness, 999, { quantity: 5 });
 
       expect(response.statusCode).toBe(404);
-      expect((response.json() as ErrorBody).error.code).toBe('receipt_not_found');
+      expect(errorCodeOf(response)).toBe('receipt_not_found');
     }, { member: ADMINISTRATOR_MEMBER });
   });
 
@@ -559,7 +612,7 @@ describe('receipt correction (PATCH /api/receipts/:id)', () => {
       });
 
       expect(response.statusCode).toBe(401);
-      expect((response.json() as ErrorBody).error.code).toBe('unauthenticated');
+      expect(errorCodeOf(response)).toBe('unauthenticated');
     }, { member: null });
   });
 });

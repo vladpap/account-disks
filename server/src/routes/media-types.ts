@@ -12,6 +12,7 @@ import { requireAdmin, requireMember } from '../auth/middleware.js';
 import type { AppDatabase } from '../db/client.js';
 import { addMediaType, renameMediaType, type MediaTypeEntry } from '../domain/media-types.js';
 import { mediaTypes } from '../db/schema.js';
+import { mediaTypeIdParamsSchema } from './id-params.js';
 
 /** One row of the media-type reference list (issue #39). */
 export interface MediaTypeSummary {
@@ -29,11 +30,6 @@ export interface MediaTypeSummary {
  */
 const mediaTypeNameBodySchema = z.object({
   name: z.string().trim().min(1),
-});
-
-/** Path-params schema for the media-type rename route. */
-const mediaTypeIdParamsSchema = z.object({
-  id: z.coerce.number().int().min(1),
 });
 
 /**

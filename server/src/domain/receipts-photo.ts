@@ -2,8 +2,8 @@ import { eq } from 'drizzle-orm';
 import type { Member } from '../auth/member.js';
 import type { AppDatabase } from '../db/client.js';
 import { HttpError } from '../errors.js';
-import { receipts, type ReceiptKind } from '../db/schema.js';
-import { insertChangeLogEntry, type ReceiptCard } from './receipts.js';
+import { receipts } from '../db/schema.js';
+import { insertChangeLogEntry, toReceiptCard, type ReceiptCard } from './receipts.js';
 
 /**
  * Photo replacement domain operation (issue #32, spec #17 «Фото»).
@@ -22,9 +22,10 @@ import { insertChangeLogEntry, type ReceiptCard } from './receipts.js';
  * route removes the old file from disk only after this transaction
  * commits, and removes the new file if the transaction fails.
  *
- * This module is separate from domain/receipts.ts so the parallel card
- * edits of other tickets never collide with it; it imports the shared
- * change-log write seam instead of restating it.
+ * The module stays separate from domain/receipts.ts (the card-operations
+ * slice) but builds on its shared seams instead of restating them: the
+ * row→card mapper (toReceiptCard) and the change-log write seam
+ * (insertChangeLogEntry).
  */
 
 /** Everything the photo-replacement operation needs; the caller validates the inputs. */
@@ -52,44 +53,6 @@ export interface ReplaceReceiptPhotoResult {
   previousPhotoPath: string | null;
 }
 
-/** Narrows a stored kind string to the schema's ReceiptKind union. */
-function isReceiptKind(value: string): value is ReceiptKind {
-  return value === 'intake' || value === 'own_media';
-}
-
-/**
- * Maps a stored receipt row onto the public card shape.
- *
- * Mirrors the private mapper of domain/receipts.ts rather than importing
- * it: that module is owned by the parallel card-edit slices, and the
- * mapper is the one piece of it this operation needs.
- *
- * @param row The receipt row selected from the database.
- * @returns The card body.
- * @throws If the row carries a kind the schema CHECK should have excluded.
- */
-function toReceiptCard(row: typeof receipts.$inferSelect): ReceiptCard {
-  if (!isReceiptKind(row.kind)) {
-    throw new Error(`Receipt ${row.id} carries an unknown kind "${row.kind}"`);
-  }
-  return {
-    id: row.id,
-    kind: row.kind,
-    mediaTypeId: row.mediaTypeId,
-    quantity: row.quantity,
-    projectId: row.projectId,
-    naming: row.naming,
-    intakeDate: row.intakeDate,
-    intakeAuthorId: row.intakeAuthorId,
-    intakeNote: row.intakeNote,
-    handoverDate: row.handoverDate,
-    handoverAuthorId: row.handoverAuthorId,
-    handoverNote: row.handoverNote,
-    photoPath: row.photoPath,
-    createdAt: row.createdAt,
-  };
-}
-
 /**
  * Points a card at its new photo in one transaction (issue #32).
  *
@@ -99,16 +62,18 @@ function toReceiptCard(row: typeof receipts.$inferSelect): ReceiptCard {
  * field «photo» and the old/new relative paths. A card that had no photo
  * (own media may have none) simply gains one; its oldValue is null.
  *
- * Soft-deleted cards are out of the registry and accept no replacement,
- * the same rule the handover operation follows (decision #3); missing and
- * deleted cards get the same 404 so existence is not leaked.
+ * Soft-deleted cards accept a replacement like every other administrator
+ * card operation (the unified rule stated in editReceipt's docstring,
+ * domain/receipts.ts): administrators see deleted cards, and the only
+ * live-card rule is handover, a participant action. Only a truly unknown
+ * id answers 404, the same answer the card read gives for hidden cards,
+ * so existence is not leaked (decision #3).
  *
  * @param database The database to run the transaction on.
  * @param command The validated replacement command.
  * @returns The updated card and the photo path the card carried before.
- * @throws HttpError 404 "receipt_not_found" when the card does not exist or
- *   is softly deleted; any database failure rolls the whole transaction
- *   back.
+ * @throws HttpError 404 "receipt_not_found" when the card does not exist;
+ *   any database failure rolls the whole transaction back.
  */
 export function replaceReceiptPhoto(
   database: AppDatabase,
@@ -122,9 +87,7 @@ export function replaceReceiptPhoto(
       .from(receipts)
       .where(eq(receipts.id, command.receiptId))
       .get();
-    if (existingReceipt === undefined || existingReceipt.deletedAt !== null) {
-      // Missing and hidden cards get the same answer as the card read:
-      // existence is not leaked (decision #3).
+    if (existingReceipt === undefined) {
       throw new HttpError(404, 'receipt_not_found', `Receipt ${command.receiptId} does not exist`);
     }
     const previousPhotoPath = existingReceipt.photoPath;
