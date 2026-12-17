@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   HStack,
@@ -10,7 +10,6 @@ import {
 } from '@astryxdesign/core/Layout';
 import { Grid } from '@astryxdesign/core/Grid';
 import { Heading, Text } from '@astryxdesign/core/Text';
-import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import type { ISODateString } from '@astryxdesign/core/Calendar';
 import { DateInput } from '@astryxdesign/core/DateInput';
@@ -21,11 +20,9 @@ import {
   SegmentedControl,
   SegmentedControlItem,
 } from '@astryxdesign/core/SegmentedControl';
-import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import type { ApiClient } from '../api/api-client.js';
 import { fetchMainScreenData, type MainScreenData } from '../api/main-screen-data.js';
-import { dataRefreshBus } from '../data/refresh-bus.js';
 import { formatMatchedNamings } from '../format/matched-namings.js';
 import { formatReceiptCount } from '../format/receipt-count.js';
 import { formatStockSummaryLine } from '../format/stock-summary.js';
@@ -37,9 +34,16 @@ import {
   type RegistryDateFilters,
 } from './registry-filters.js';
 import { normalizeSearchText } from './search-normalization.js';
-import type { SegmentValue } from './project-segments.js';
+import {
+  HANDED_OVER_SEGMENT,
+  IN_STOCK_SEGMENT,
+  toSegmentValue,
+  type SegmentValue,
+} from './project-segments.js';
 import { ProjectThumbnail } from './project-thumbnail.js';
 import { screenFrameStyles } from './frame-styles.js';
+import { useScreenData } from './screen-data.js';
+import { DataLoadError, SkeletonRows } from './screen-data-views.js';
 
 /**
  * Main screen of the participant mini app (issue #41, spec #19
@@ -80,10 +84,6 @@ import { screenFrameStyles } from './frame-styles.js';
  * a refetch and apply to the fresh data.
  */
 
-/** Segment values; the visible labels are GLOSSARY.md terms. */
-const IN_STOCK_SEGMENT: SegmentValue = 'in-stock';
-const HANDED_OVER_SEGMENT: SegmentValue = 'handed-over';
-
 /** Number of skeleton rows shown while the data loads. */
 const SKELETON_ROW_COUNT = 5;
 
@@ -98,12 +98,6 @@ const DATE_FILTER_FIELDS: ReadonlyArray<{ key: keyof RegistryDateFilters; label:
   { key: 'handoverDateFrom', label: 'Отдача с' },
   { key: 'handoverDateTo', label: 'Отдача по' },
 ];
-
-/** The screen's data lifecycle: loading, ready with payloads, or failed. */
-type MainScreenState =
-  | { kind: 'loading' }
-  | { kind: 'ready'; data: MainScreenData }
-  | { kind: 'failed' };
 
 /** The empty-state copy: title, the one explanatory line, and whether the reset action fits. */
 interface EmptyStateCopy {
@@ -133,44 +127,16 @@ export function MainScreen({ apiClient }: MainScreenProps) {
   // The date bounds of the registry filter (ticket #42, story 10);
   // unset bounds leave the corresponding date unconstrained.
   const [dateFilters, setDateFilters] = useState<RegistryDateFilters>(NO_DATE_FILTERS);
-  const [screenState, setScreenState] = useState<MainScreenState>({ kind: 'loading' });
-  // Bumping the attempt re-runs the load effect: the retry path of the
-  // error banner.
-  const [loadAttempt, setLoadAttempt] = useState(0);
 
-  useEffect(() => {
-    let isEffectCurrent = true;
-    setScreenState({ kind: 'loading' });
-    fetchMainScreenData(apiClient)
-      .then((data) => {
-        if (isEffectCurrent) {
-          setScreenState({ kind: 'ready', data });
-        }
-      })
-      .catch(() => {
-        // One error state for both endpoints: the screen has no
-        // meaningful partial data (the segment needs the cards, the
-        // summary needs the counter).
-        if (isEffectCurrent) {
-          setScreenState({ kind: 'failed' });
-        }
-      });
-    return () => {
-      isEffectCurrent = false;
-    };
-  }, [apiClient, loadAttempt]);
-
-  // The intake sheet (ticket #45) emits the refresh bus on every save
-  // (решение #5: the summary and lists refresh immediately); the screen
-  // refetches on each notification. The unsubscribe runs on unmount, so
-  // a remounted screen never double-fetches (the bus contract in
-  // refresh-bus.ts).
-  useEffect(() => {
-    const unsubscribeFromRefresh = dataRefreshBus.subscribe(() => {
-      setLoadAttempt((attempt) => attempt + 1);
-    });
-    return unsubscribeFromRefresh;
-  }, []);
+  // The load effect, the retry, and the refresh-bus subscription are
+  // the shared screen lifecycle (screen-data.ts): every save emits the
+  // bus (решение #5: the summary and lists refresh immediately) and the
+  // screen refetches on each notification.
+  const loadScreenData = useCallback(
+    () => fetchMainScreenData(apiClient),
+    [apiClient],
+  );
+  const { state: screenState, retry } = useScreenData<MainScreenData>(loadScreenData);
 
   // The search query in its normalized form (the single seam the
   // filter expects); '' deactivates the search.
@@ -257,45 +223,11 @@ export function MainScreen({ apiClient }: MainScreenProps) {
    */
   function renderRowsArea() {
     if (screenState.kind === 'loading') {
-      return (
-        <VStack gap={4} style={screenFrameStyles.paddedRegion} aria-busy="true">
-          {Array.from({ length: SKELETON_ROW_COUNT }, (_unusedEntry, rowIndex) => (
-            <HStack key={rowIndex} gap={3} vAlign="center">
-              <Skeleton
-                width="var(--spacing-12)"
-                height="var(--spacing-12)"
-                radius={2}
-                index={rowIndex}
-              />
-              <StackItem size="fill">
-                <VStack gap={2}>
-                  <Skeleton width="55%" height="var(--spacing-4)" radius={2} index={rowIndex} />
-                  <Skeleton width="30%" height="var(--spacing-3)" radius={2} index={rowIndex} />
-                </VStack>
-              </StackItem>
-            </HStack>
-          ))}
-        </VStack>
-      );
+      return <SkeletonRows rowCount={SKELETON_ROW_COUNT} />;
     }
 
     if (screenState.kind === 'failed') {
-      return (
-        <VStack gap={3} style={screenFrameStyles.paddedRegion}>
-          <Banner
-            status="error"
-            title="Не удалось загрузить данные"
-            description="Проверьте соединение и повторите попытку."
-            endContent={
-              <Button
-                label="Повторить"
-                variant="secondary"
-                onClick={() => setLoadAttempt((attempt) => attempt + 1)}
-              />
-            }
-          />
-        </VStack>
-      );
+      return <DataLoadError onRetry={retry} />;
     }
 
     if (matchedRows.length === 0) {
@@ -358,11 +290,7 @@ export function MainScreen({ apiClient }: MainScreenProps) {
             <SegmentedControl
               label="Сегмент поступлений"
               value={segment}
-              onChange={(value) =>
-                // The control only offers the two segment values; any
-                // other string falls back to the default segment.
-                setSegment(value === HANDED_OVER_SEGMENT ? HANDED_OVER_SEGMENT : IN_STOCK_SEGMENT)
-              }
+              onChange={(value) => setSegment(toSegmentValue(value))}
               size="sm"
             >
               <SegmentedControlItem label="В наличии" value={IN_STOCK_SEGMENT} />

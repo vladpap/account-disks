@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import {
   HStack,
@@ -9,7 +9,6 @@ import {
   VStack,
 } from '@astryxdesign/core/Layout';
 import { Heading } from '@astryxdesign/core/Text';
-import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { Icon } from '@astryxdesign/core/Icon';
@@ -18,21 +17,24 @@ import {
   SegmentedControl,
   SegmentedControlItem,
 } from '@astryxdesign/core/SegmentedControl';
-import { Skeleton } from '@astryxdesign/core/Skeleton';
 import type { ApiClient } from '../api/api-client.js';
 import {
   fetchProjectScreenData,
   parseProjectIdParam,
   type ProjectScreenData,
 } from '../api/project-screen-data.js';
-import { dataRefreshBus } from '../data/refresh-bus.js';
 import { HandoverSheet, type HandoverTarget } from '../handover/handover-sheet.js';
 import {
+  HANDED_OVER_SEGMENT,
+  IN_STOCK_SEGMENT,
   filterReceiptsBySegment,
+  toSegmentValue,
   type SegmentValue,
 } from './project-segments.js';
 import { ReceiptCardRow } from './receipt-card-row.js';
 import { screenFrameStyles } from './frame-styles.js';
+import { useScreenData } from './screen-data.js';
+import { DataLoadError, SkeletonRows } from './screen-data-views.js';
 
 /**
  * Project screen of the participant mini app (issue #43, spec #19
@@ -69,18 +71,8 @@ import { screenFrameStyles } from './frame-styles.js';
  * empty state.
  */
 
-/** Segment values; the visible labels are GLOSSARY.md terms. */
-const IN_STOCK_SEGMENT: SegmentValue = 'in-stock';
-const HANDED_OVER_SEGMENT: SegmentValue = 'handed-over';
-
 /** Number of skeleton rows shown while the data loads. */
 const SKELETON_ROW_COUNT = 4;
-
-/** The screen's data lifecycle: loading, ready with payloads, or failed. */
-type ProjectScreenState =
-  | { kind: 'loading' }
-  | { kind: 'ready'; data: ProjectScreenData }
-  | { kind: 'failed' };
 
 /** Props of the project screen. */
 export interface ProjectScreenProps {
@@ -102,10 +94,6 @@ export function ProjectScreen({ apiClient }: ProjectScreenProps) {
   // runs before any request goes out.
   const projectId = parseProjectIdParam(projectIdParam);
   const [segment, setSegment] = useState<SegmentValue>(IN_STOCK_SEGMENT);
-  const [screenState, setScreenState] = useState<ProjectScreenState>({ kind: 'loading' });
-  // Bumping the attempt re-runs the load effect: the retry path of the
-  // error banner and the refresh bus notifications.
-  const [loadAttempt, setLoadAttempt] = useState(0);
   // Ticket #44 overlay state: the card the «Отдать» button selected for
   // the handover sheet, or null when no handover is open. The sheet
   // lives beside the router here (like the panel sheets in
@@ -113,40 +101,22 @@ export function ProjectScreen({ apiClient }: ProjectScreenProps) {
   // the project name — belongs to this screen.
   const [handoverTarget, setHandoverTarget] = useState<HandoverTarget | null>(null);
 
-  useEffect(() => {
+  // The load effect, the retry, and the refresh-bus subscription are
+  // the shared screen lifecycle (screen-data.ts): every save emits the
+  // bus (решение #5) and the screen refetches on each notification. A
+  // hand-made or stale deep link suspends the load (enabled=false): the
+  // redirect below runs before any request goes out.
+  const loadScreenData = useCallback(async (): Promise<ProjectScreenData> => {
     if (projectId === null) {
-      return undefined; // The redirect branch below owns this render.
+      // Unreachable while the load is suspended; keeps the loader total.
+      throw new Error('Cannot load a project without an id');
     }
-    let isEffectCurrent = true;
-    setScreenState({ kind: 'loading' });
-    fetchProjectScreenData(apiClient, projectId)
-      .then((data) => {
-        if (isEffectCurrent) {
-          setScreenState({ kind: 'ready', data });
-        }
-      })
-      .catch(() => {
-        // One error state for all three endpoints: the screen has no
-        // meaningful partial data (the rows need the cards, the header
-        // needs the project, the type names need the справочник).
-        if (isEffectCurrent) {
-          setScreenState({ kind: 'failed' });
-        }
-      });
-    return () => {
-      isEffectCurrent = false;
-    };
-  }, [apiClient, projectId, loadAttempt]);
-
-  // Every save emits the refresh bus (решение #5); the screen refetches
-  // on each notification. The unsubscribe runs on unmount, so a
-  // remounted screen never double-fetches (refresh-bus.ts contract).
-  useEffect(() => {
-    const unsubscribeFromRefresh = dataRefreshBus.subscribe(() => {
-      setLoadAttempt((attempt) => attempt + 1);
-    });
-    return unsubscribeFromRefresh;
-  }, []);
+    return fetchProjectScreenData(apiClient, projectId);
+  }, [apiClient, projectId]);
+  const { state: screenState, retry } = useScreenData<ProjectScreenData>(
+    loadScreenData,
+    projectId !== null,
+  );
 
   if (projectId === null) {
     return <Navigate to="/" replace />;
@@ -212,45 +182,11 @@ export function ProjectScreen({ apiClient }: ProjectScreenProps) {
    */
   function renderRowsArea() {
     if (screenState.kind === 'loading') {
-      return (
-        <VStack gap={4} style={screenFrameStyles.paddedRegion} aria-busy="true">
-          {Array.from({ length: SKELETON_ROW_COUNT }, (_unusedEntry, rowIndex) => (
-            <HStack key={rowIndex} gap={3} vAlign="center">
-              <Skeleton
-                width="var(--spacing-12)"
-                height="var(--spacing-12)"
-                radius={2}
-                index={rowIndex}
-              />
-              <StackItem size="fill">
-                <VStack gap={2}>
-                  <Skeleton width="55%" height="var(--spacing-4)" radius={2} index={rowIndex} />
-                  <Skeleton width="30%" height="var(--spacing-3)" radius={2} index={rowIndex} />
-                </VStack>
-              </StackItem>
-            </HStack>
-          ))}
-        </VStack>
-      );
+      return <SkeletonRows rowCount={SKELETON_ROW_COUNT} />;
     }
 
     if (screenState.kind === 'failed') {
-      return (
-        <VStack gap={3} style={screenFrameStyles.paddedRegion}>
-          <Banner
-            status="error"
-            title="Не удалось загрузить данные"
-            description="Проверьте соединение и повторите попытку."
-            endContent={
-              <Button
-                label="Повторить"
-                variant="secondary"
-                onClick={() => setLoadAttempt((attempt) => attempt + 1)}
-              />
-            }
-          />
-        </VStack>
-      );
+      return <DataLoadError onRetry={retry} />;
     }
 
     if (visibleReceipts.length === 0) {
@@ -310,11 +246,7 @@ export function ProjectScreen({ apiClient }: ProjectScreenProps) {
               <SegmentedControl
                 label="Сегмент поступлений"
                 value={segment}
-                onChange={(value) =>
-                  // The control only offers the two segment values; any
-                  // other string falls back to the default segment.
-                  setSegment(value === HANDED_OVER_SEGMENT ? HANDED_OVER_SEGMENT : IN_STOCK_SEGMENT)
-                }
+                onChange={(value) => setSegment(toSegmentValue(value))}
                 size="sm"
               >
                 <SegmentedControlItem label="В наличии" value={IN_STOCK_SEGMENT} />

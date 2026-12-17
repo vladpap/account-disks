@@ -32,6 +32,27 @@ import type { ProjectSummary, ReceiptListItem } from '../api/types.js';
  */
 export type SegmentValue = 'in-stock' | 'handed-over';
 
+/** The «В наличии» segment value; the default of both screens' control. */
+export const IN_STOCK_SEGMENT: SegmentValue = 'in-stock';
+
+/** The «Отдан заказчику» segment value. */
+export const HANDED_OVER_SEGMENT: SegmentValue = 'handed-over';
+
+/**
+ * Narrows an arbitrary control value to the two segment values.
+ *
+ * The segmented control only offers the two segment values, but its
+ * onChange contract types the value as a plain string; any other string
+ * falls back to the default segment so a future control value can never
+ * reach the filters undefined.
+ *
+ * @param value The value the control reported.
+ * @returns HANDED_OVER_SEGMENT for «handed-over», IN_STOCK_SEGMENT otherwise.
+ */
+export function toSegmentValue(value: string): SegmentValue {
+  return value === HANDED_OVER_SEGMENT ? HANDED_OVER_SEGMENT : IN_STOCK_SEGMENT;
+}
+
 /**
  * Whether a card is «в наличии»: it has an intake date and no handover
  * date (the glossary definition; own_media cards are never in stock).
