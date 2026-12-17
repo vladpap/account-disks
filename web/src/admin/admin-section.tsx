@@ -13,7 +13,9 @@ import { Icon } from '@astryxdesign/core/Icon';
 import { List, ListItem } from '@astryxdesign/core/List';
 import type { ApiClient } from '../api/api-client.js';
 import { ADMIN_NAV_ITEMS, ADMIN_SECTION_ROOT_PATH } from './admin-nav.js';
+import { AdministratorsScreen } from './administrators/administrators-screen.js';
 import { AdminReceiptRegistryScreen } from './receipts/receipt-registry-screen.js';
+import { ReferenceDataScreen } from './reference-data/reference-data-screen.js';
 
 /**
  * The admin section frame (issue #48, spec #20): the routes under
@@ -57,6 +59,16 @@ export function AdminSection({ apiClient }: AdminSectionProps) {
   return (
     <Routes>
       <Route index element={<AdminLandingScreen />} />
+      {/* The administrators screen (ticket #55, spec #20). */}
+      <Route
+        path="administrators"
+        element={<AdministratorsScreen apiClient={apiClient} />}
+      />
+      {/* The справочники screen (issue #54): projects and media types. */}
+      <Route
+        path="reference-data"
+        element={<ReferenceDataScreen apiClient={apiClient} />}
+      />
       {/* The card registry (issue #49, spec #20): every card as dense
           rows, deleted ones marked; the row click opens the card screen
           at receipts/:receiptId, which ticket #50 registers (until then
