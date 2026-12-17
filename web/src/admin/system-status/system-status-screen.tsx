@@ -55,6 +55,9 @@ import { SYSTEM_STATUS_FAILURE_COPY } from './system-status-errors.js';
  * above, the notifications table below.
  */
 
+/** Number of skeleton rows shown while the status loads. */
+const SKELETON_ROW_COUNT = 5;
+
 /** Props of the system-status screen. */
 export interface SystemStatusScreenProps {
   /**
@@ -79,7 +82,7 @@ export function SystemStatusScreen({ apiClient }: SystemStatusScreenProps) {
 
   const body =
     state.kind === 'loading' ? (
-      <SkeletonRows rowCount={5} />
+      <SkeletonRows rowCount={SKELETON_ROW_COUNT} />
     ) : state.kind === 'failed' ? (
       // The loader maps every failure into its payload, so this branch
       // guards a future loader change that rejects again.

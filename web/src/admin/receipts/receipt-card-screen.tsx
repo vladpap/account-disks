@@ -71,13 +71,16 @@ import { ReceiptLifecycleActions } from './receipt-lifecycle/receipt-lifecycle-a
  * link (the loader maps it to the not_found state). A route parameter
  * that is not a positive integer redirects to the registry before any
  * request goes out (parseReceiptIdParam). The refresh bus refetches
- * the screen after every save elsewhere, so the wave-4 actions
- * (#51–#52, #56) refresh this screen when they land.
+ * the screen after every save elsewhere, and the header actions
+ * (#51, #52, #56) refetch it through the same bus.
  *
- * Read-only by construction: this ticket adds no action affordances.
- * The wave-4 tickets attach theirs here — «Исправить» (#51),
- * «Удалить»/«Восстановить» (#52), «Заменить фото» (#56) — into the
- * header's action slot, marked below.
+ * The screen itself is a read-only VIEW: it renders the fields and the
+ * history and offers no action of its own. The header's action slot
+ * hosts the three wave-4 action components — «Исправить»
+ * (ReceiptEditAction, #51), «Удалить»/«Восстановить»
+ * (ReceiptLifecycleActions, #52), and «Заменить фото»
+ * (PhotoReplaceAction, #56) — each a self-contained attached module
+ * that owns its request, feedback, and refresh.
  */
 
 /** Number of skeleton rows shown while the card loads. */
@@ -255,10 +258,11 @@ export function ReceiptCardScreen({ apiClient }: ReceiptCardScreenProps) {
                 )}
               </VStack>
             </StackItem>
-            {/* The header's action slot: the wave-4 tickets attach their
-                action affordances here — «Исправить» (#51),
-                «Удалить»/«Восстановить» (#52), «Заменить фото» (#56).
-                Issue #50 is read-only and leaves the slot empty. */}
+            {/* The header's action slot: the three wave-4 action
+                components render here once the card is ready —
+                «Исправить» (#51), «Удалить»/«Восстановить» (#52),
+                «Заменить фото» (#56). The screen itself stays a
+                read-only view. */}
             {/* Issue #52: the lifecycle actions — «Удалить» for a live
                 card, «Восстановить» for a deleted one. The component is
                 self-contained (confirmation dialog, request, failure
