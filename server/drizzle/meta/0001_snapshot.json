@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "353440b7-415c-424f-9914-c383d544bd3c",
+  "id": "0d4cb944-1750-4354-9cd4-9a591a783425",
   "prevId": "e501e6ac-38a0-4bd7-966f-2a8a50a1a7c0",
   "tables": {
     "change_log": {
@@ -12,7 +12,7 @@
           "type": "integer",
           "primaryKey": true,
           "notNull": true,
-          "autoincrement": false
+          "autoincrement": true
         },
         "receipt_id": {
           "name": "receipt_id",
@@ -118,7 +118,7 @@
           "type": "integer",
           "primaryKey": true,
           "notNull": true,
-          "autoincrement": false
+          "autoincrement": true
         },
         "name": {
           "name": "name",
@@ -150,7 +150,7 @@
           "type": "integer",
           "primaryKey": true,
           "notNull": true,
-          "autoincrement": false
+          "autoincrement": true
         },
         "event": {
           "name": "event",
@@ -257,7 +257,7 @@
           "type": "integer",
           "primaryKey": true,
           "notNull": true,
-          "autoincrement": false
+          "autoincrement": true
         },
         "name": {
           "name": "name",
@@ -324,7 +324,7 @@
           "type": "integer",
           "primaryKey": true,
           "notNull": true,
-          "autoincrement": false
+          "autoincrement": true
         },
         "kind": {
           "name": "kind",

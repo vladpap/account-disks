@@ -95,6 +95,25 @@ export function withOpenedDatabase(run: (opened: OpenedDatabase) => void): void 
 }
 
 /**
+ * Runs one test against a database file path inside a fresh temporary
+ * directory, and always removes the directory afterwards.
+ *
+ * Unlike withOpenedDatabase, the file is not opened for the test: tests that
+ * open the same database file several times (or change it between opens)
+ * drive openDatabase themselves.
+ *
+ * @param run The test body; receives the path to the database file.
+ */
+export function withTemporaryDatabaseFile(run: (databasePath: string) => void): void {
+  const temporaryDirectory = mkdtempSync(path.join(tmpdir(), TEMPORARY_DIRECTORY_PREFIX));
+  try {
+    run(path.join(temporaryDirectory, 'test.db'));
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+}
+
+/**
  * Runs one test against a fresh harness and always closes it afterwards.
  *
  * @param run The test body; receives the harness.

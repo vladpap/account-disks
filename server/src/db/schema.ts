@@ -9,11 +9,8 @@ import { check, index, integer, sqliteTable, text, unique } from 'drizzle-orm/sq
  * change_log, outbox) on top of migration 0000. Migrations are append-only
  * (decision #13), so 0000 stays untouched.
  *
- * Id columns are plain `integer PRIMARY KEY`: SQLite auto-assigns them from
- * the rowid. The `AUTOINCREMENT` keyword from the data-model artifact is
- * deliberately not reproduced — Drizzle cannot emit it for SQLite, and the
- * system never hard-deletes rows (receipts are soft-deleted only), so
- * rowid reuse cannot occur.
+ * Id columns use `primaryKey({ autoIncrement: true })`, which Drizzle emits
+ * as `integer PRIMARY KEY AUTOINCREMENT` — exactly the artifact's declaration.
  */
 export const users = sqliteTable('users', {
   /** Telegram user id; primary key and attribution for all actions. */
@@ -25,6 +22,7 @@ export const users = sqliteTable('users', {
   /** UTC, ISO 8601. */
   createdAt: text('created_at').notNull(),
 });
+
 /**
  * A film project the media belongs to (glossary: "Проект"). Created by a
  * participant at intake; renamed by administrators only. The normalized
@@ -33,7 +31,7 @@ export const users = sqliteTable('users', {
 export const projects = sqliteTable(
   'projects',
   {
-    id: integer('id').primaryKey(),
+    id: integer('id').primaryKey({ autoIncrement: true }),
     name: text('name').notNull(),
     normalizedName: text('normalized_name').notNull(),
     /** UTC, ISO 8601. */
@@ -54,7 +52,7 @@ export const projects = sqliteTable(
 export const mediaTypes = sqliteTable(
   'media_types',
   {
-    id: integer('id').primaryKey(),
+    id: integer('id').primaryKey({ autoIncrement: true }),
     name: text('name').notNull(),
   },
   (table) => [unique('media_types_name_unique').on(table.name)],
@@ -73,7 +71,7 @@ export const receipts = sqliteTable(
   'receipts',
   {
     /** Technical key; never exposed as a media number (decision #2). */
-    id: integer('id').primaryKey(),
+    id: integer('id').primaryKey({ autoIncrement: true }),
     /** 'intake' or 'own_media'; set at creation, never changed. */
     kind: text('kind').notNull(),
     mediaTypeId: integer('media_type_id')
@@ -122,7 +120,7 @@ export const receipts = sqliteTable(
 export const changeLog = sqliteTable(
   'change_log',
   {
-    id: integer('id').primaryKey(),
+    id: integer('id').primaryKey({ autoIncrement: true }),
     receiptId: integer('receipt_id')
       .notNull()
       .references(() => receipts.id),
@@ -156,7 +154,7 @@ export const changeLog = sqliteTable(
 export const outbox = sqliteTable(
   'outbox',
   {
-    id: integer('id').primaryKey(),
+    id: integer('id').primaryKey({ autoIncrement: true }),
     /** One of: intake, handed_over, own_media_handed_over (decision #5). */
     event: text('event').notNull(),
     receiptId: integer('receipt_id')

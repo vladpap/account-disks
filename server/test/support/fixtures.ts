@@ -2,6 +2,12 @@ import { eq } from 'drizzle-orm';
 import type { AppDatabase } from '../../src/db/client.js';
 import { mediaTypes, projects, receipts, users } from '../../src/db/schema.js';
 
+/**
+ * Shared row fixtures for schema and domain tests: one valid set of rows
+ * covering every table a constraint-violation or workflow test needs, so
+ * each test starts from known, predictable data.
+ */
+
 /** Telegram user id used by every fixture row; unique per test database. */
 export const FIXTURE_USER_ID = 47110003;
 

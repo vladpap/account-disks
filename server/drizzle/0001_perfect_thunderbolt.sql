@@ -1,5 +1,5 @@
 CREATE TABLE `change_log` (
-	`id` integer PRIMARY KEY NOT NULL,
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`receipt_id` integer NOT NULL,
 	`timestamp` text NOT NULL,
 	`author_id` integer NOT NULL,
@@ -14,13 +14,13 @@ CREATE TABLE `change_log` (
 --> statement-breakpoint
 CREATE INDEX `change_log_receipt_id_index` ON `change_log` (`receipt_id`);--> statement-breakpoint
 CREATE TABLE `media_types` (
-	`id` integer PRIMARY KEY NOT NULL,
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`name` text NOT NULL
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `media_types_name_unique` ON `media_types` (`name`);--> statement-breakpoint
 CREATE TABLE `outbox` (
-	`id` integer PRIMARY KEY NOT NULL,
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`event` text NOT NULL,
 	`receipt_id` integer NOT NULL,
 	`status` text DEFAULT 'pending' NOT NULL,
@@ -36,7 +36,7 @@ CREATE TABLE `outbox` (
 CREATE INDEX `outbox_status_index` ON `outbox` (`status`);--> statement-breakpoint
 CREATE UNIQUE INDEX `outbox_receipt_event_unique` ON `outbox` (`receipt_id`,`event`);--> statement-breakpoint
 CREATE TABLE `projects` (
-	`id` integer PRIMARY KEY NOT NULL,
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`name` text NOT NULL,
 	`normalized_name` text NOT NULL,
 	`created_at` text NOT NULL,
@@ -46,7 +46,7 @@ CREATE TABLE `projects` (
 --> statement-breakpoint
 CREATE UNIQUE INDEX `projects_normalized_name_unique` ON `projects` (`normalized_name`);--> statement-breakpoint
 CREATE TABLE `receipts` (
-	`id` integer PRIMARY KEY NOT NULL,
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`kind` text NOT NULL,
 	`media_type_id` integer NOT NULL,
 	`quantity` integer NOT NULL,

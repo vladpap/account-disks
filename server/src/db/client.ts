@@ -33,7 +33,7 @@ const migrationsFolder = fileURLToPath(new URL('../../drizzle', import.meta.url)
  * The file is created if missing; its parent directory is created too.
  * WAL journal mode is enabled (ADR 0001: one writer at a time, trivial
  * file-based backups) and foreign keys are enforced. All pending
- * migrations from drizzle/ are applied, then the idempotent first-
+ * migrations from drizzle/ are applied, then the one-shot first-
  * administrator seed runs (ADMIN_TELEGRAM_ID / ADMIN_FIRST_NAME environment
  * variables; see src/db/seed.ts), before the instance is returned.
  *

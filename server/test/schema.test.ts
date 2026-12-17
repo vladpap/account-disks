@@ -1,45 +1,52 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { count, eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { openDatabase } from '../src/db/client.js';
 import { changeLog, mediaTypes, outbox, projects, receipts, users } from '../src/db/schema.js';
+import { ADMIN_FIRST_NAME_VARIABLE, ADMIN_TELEGRAM_ID_VARIABLE } from '../src/db/seed.js';
 import {
   FIXTURE_PROJECT_NAME,
   FIXTURE_TIMESTAMP,
   insertFixtureRows,
 } from './support/fixtures.js';
-import { TEMPORARY_DIRECTORY_PREFIX, withOpenedDatabase } from './support/harness.js';
+import { withOpenedDatabase, withTemporaryDatabaseFile } from './support/harness.js';
 
 /**
- * Environment variables the first-administrator seed reads. Tests that set
- * them must restore the previous values so other tests stay unaffected.
+ * Schema tests (issue #23): the six tables of docs/data-model.md with their
+ * CHECK and UNIQUE constraints, the recommended indexes, and the seeds —
+ * the four media types and the first administrator. All tests run against
+ * real temporary SQLite databases through openDatabase, the production
+ * entry point for databases.
  */
-const ADMIN_ENVIRONMENT_VARIABLES = ['ADMIN_TELEGRAM_ID', 'ADMIN_FIRST_NAME'] as const;
+
+/** Telegram user id used by the first-administrator seed tests. */
+const SEED_ADMIN_TELEGRAM_ID = 47110002;
+
+/** Display name used by the first-administrator seed tests. */
+const SEED_ADMIN_FIRST_NAME = 'Nika';
 
 /**
  * Runs `run` with the first-administrator environment variables set to the
  * given values (undefined removes the variable), then restores the previous
- * environment.
+ * environment so other tests stay unaffected.
  */
 function runWithAdministratorEnvironment(
   adminTelegramId: string | undefined,
   adminFirstName: string | undefined,
   run: () => void,
 ): void {
-  const previousValues = ADMIN_ENVIRONMENT_VARIABLES.map(
-    (name) => [name, process.env[name]] as const,
+  const desiredValues: Record<string, string | undefined> = {
+    [ADMIN_TELEGRAM_ID_VARIABLE]: adminTelegramId,
+    [ADMIN_FIRST_NAME_VARIABLE]: adminFirstName,
+  };
+  const previousValues = Object.entries(desiredValues).map(
+    ([name, value]) => [name, process.env[name]] as const,
   );
-  if (adminTelegramId === undefined) {
-    delete process.env.ADMIN_TELEGRAM_ID;
-  } else {
-    process.env.ADMIN_TELEGRAM_ID = adminTelegramId;
-  }
-  if (adminFirstName === undefined) {
-    delete process.env.ADMIN_FIRST_NAME;
-  } else {
-    process.env.ADMIN_FIRST_NAME = adminFirstName;
+  for (const [name, value] of Object.entries(desiredValues)) {
+    if (value === undefined) {
+      delete process.env[name];
+    } else {
+      process.env[name] = value;
+    }
   }
   try {
     run();
@@ -105,30 +112,28 @@ describe('schema', () => {
   });
 
   it('seeds the first administrator from ADMIN_TELEGRAM_ID', () => {
-    runWithAdministratorEnvironment('47110002', 'Nika', () => {
+    runWithAdministratorEnvironment(String(SEED_ADMIN_TELEGRAM_ID), SEED_ADMIN_FIRST_NAME, () => {
       withOpenedDatabase(({ database }) => {
         const seededAdmin = database
           .select()
           .from(users)
-          .where(eq(users.telegramUserId, 47110002))
+          .where(eq(users.telegramUserId, SEED_ADMIN_TELEGRAM_ID))
           .get();
 
         expect(seededAdmin).toMatchObject({
-          telegramUserId: 47110002,
-          firstName: 'Nika',
+          telegramUserId: SEED_ADMIN_TELEGRAM_ID,
+          firstName: SEED_ADMIN_FIRST_NAME,
           isAdmin: true,
         });
       });
     });
   });
 
-  it('keeps the first-administrator seed idempotent across reopens', () => {
-    const temporaryDirectory = mkdtempSync(path.join(tmpdir(), TEMPORARY_DIRECTORY_PREFIX));
-    const databasePath = path.join(temporaryDirectory, 'test.db');
-    try {
-      runWithAdministratorEnvironment('47110002', undefined, () => {
-        // First open creates the administrator; the second open re-runs the
-        // seed against the existing user and must neither duplicate nor fail.
+  it('does not duplicate the first administrator across reopens', () => {
+    withTemporaryDatabaseFile((databasePath) => {
+      runWithAdministratorEnvironment(String(SEED_ADMIN_TELEGRAM_ID), undefined, () => {
+        // First open seeds the administrator; later opens must leave the
+        // existing users untouched (the seed is one-shot).
         openDatabase(databasePath).close();
         openDatabase(databasePath).close();
 
@@ -144,9 +149,39 @@ describe('schema', () => {
           reopened.close();
         }
       });
-    } finally {
-      rmSync(temporaryDirectory, { recursive: true, force: true });
-    }
+    });
+  });
+
+  it('keeps a demoted administrator demoted across reopens', () => {
+    withTemporaryDatabaseFile((databasePath) => {
+      runWithAdministratorEnvironment(String(SEED_ADMIN_TELEGRAM_ID), undefined, () => {
+        openDatabase(databasePath).close();
+
+        // The web interface demotes the first administrator (decision #3:
+        // the admin list is managed there, not by the seed).
+        const demoting = openDatabase(databasePath);
+        demoting.database
+          .update(users)
+          .set({ isAdmin: false })
+          .where(eq(users.telegramUserId, SEED_ADMIN_TELEGRAM_ID))
+          .run();
+        demoting.close();
+
+        // Reopening with the seed environment still set must not silently
+        // re-promote the demoted user.
+        const reopening = openDatabase(databasePath);
+        try {
+          const storedAdmin = reopening.database
+            .select()
+            .from(users)
+            .where(eq(users.telegramUserId, SEED_ADMIN_TELEGRAM_ID))
+            .get();
+          expect(storedAdmin?.isAdmin).toBe(false);
+        } finally {
+          reopening.close();
+        }
+      });
+    });
   });
 
   it('seeds no administrator when ADMIN_TELEGRAM_ID is absent', () => {
