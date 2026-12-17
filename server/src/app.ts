@@ -4,6 +4,8 @@ import { registerMemberAuthentication, type MemberResolver } from './auth/middle
 import type { AppDatabase } from './db/client.js';
 import { registerErrorHandling } from './error-handler.js';
 import { registerHealthRoute } from './routes/health.js';
+import { registerMediaTypeRoutes } from './routes/media-types.js';
+import { registerProjectRoutes } from './routes/projects.js';
 
 /** Everything the application needs from its environment. */
 export interface AppDependencies {
@@ -28,5 +30,7 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
   registerErrorHandling(app);
   registerMemberAuthentication(app, dependencies.memberResolver);
   registerHealthRoute(app);
+  registerMediaTypeRoutes(app, dependencies.database);
+  registerProjectRoutes(app, dependencies.database);
   return app;
 }

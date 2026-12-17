@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../../src/app.js';
 import type { Member } from '../../src/auth/member.js';
-import { openDatabase, type OpenedDatabase } from '../../src/db/client.js';
+import { openDatabase, type AppDatabase, type OpenedDatabase } from '../../src/db/client.js';
 
 /** The test member substituted by default; tests may override it. */
 export const TEST_MEMBER: Member = { telegramUserId: 47110001, isAdmin: false };
@@ -31,6 +31,8 @@ export interface TestHarnessOptions {
 export interface TestHarness {
   /** The Fastify application under test. */
   app: FastifyInstance;
+  /** The same Drizzle instance the application queries, for test seeding. */
+  database: AppDatabase;
   /** Path to the temporary SQLite file backing this harness. */
   databasePath: string;
   /** Starts a real HTTP server on an ephemeral port; returns the base URL. */
@@ -55,6 +57,7 @@ export function createTestHarness(options: TestHarnessOptions = {}): TestHarness
 
   return {
     app,
+    database,
     databasePath,
     async listen() {
       await app.listen({ port: 0, host: '127.0.0.1' });
