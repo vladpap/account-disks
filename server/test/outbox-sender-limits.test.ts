@@ -15,6 +15,7 @@
  * real Telegram or real time.
  */
 import { describe, expect, it } from 'vitest';
+import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import type { AppDatabase } from '../src/db/client.js';
 import {
@@ -141,6 +142,54 @@ function readOutboxRow(database: AppDatabase, outboxId: number) {
   }
   return row;
 }
+
+describe('outbox sender pacing (issue #37)', () => {
+  it('paces consecutive sends to the same chat at least one second apart', async () => {
+    const clock = createControllableClock(BASE_INSTANT);
+    const senderWait = createRecordingSenderWait(clock);
+    await withHarness(
+      async (harness) => {
+        const references = seedSenderReferences(harness.database);
+        // Three events queue for the same drain. Without pacing all three
+        // would be sent at the same instant, violating the ≤1 message per
+        // second per chat limit (issue #18, decision #9).
+        for (const photoFile of ['one.jpg', 'two.jpg', 'three.jpg']) {
+          insertPendingOutboxRow(harness.database, {
+            event: 'intake',
+            projectId: references.projectId,
+            mediaTypeId: references.diskTypeId,
+            photoPath: `photos/2026-12/${photoFile}`,
+          });
+        }
+
+        const summary = await harness.app.outboxSender.runCycle();
+
+        expect(summary.sentCount).toBe(3);
+        expect(harness.telegramClient.sentPhotoMessages).toHaveLength(3);
+        // The sender waits exactly one second before the second and the
+        // third send; the first send needs no wait (nothing sent before).
+        expect(senderWait.requestedPauseMilliseconds).toEqual([1000, 1000]);
+        // Delivery order is preserved despite the pacing gaps: the fake
+        // client records absolute photo paths (photo root + relative path).
+        expect(
+          harness.telegramClient.sentPhotoMessages.map((message) => message.photoPath),
+        ).toEqual([
+          path.join(harness.photoDirectory, 'photos/2026-12/one.jpg'),
+          path.join(harness.photoDirectory, 'photos/2026-12/two.jpg'),
+          path.join(harness.photoDirectory, 'photos/2026-12/three.jpg'),
+        ]);
+        // Fake time advanced by exactly the two one-second gaps.
+        expect(clock.now().getTime() - BASE_INSTANT.getTime()).toBe(2000);
+        // Every queued row reached `sent` — pacing slows the drain down,
+        // it does not drop or postpone rows.
+        const allRows = harness.database.select().from(outbox).all();
+        expect(allRows).toHaveLength(3);
+        expect(allRows.every((row) => row.status === 'sent')).toBe(true);
+      },
+      { clock, senderWait },
+    );
+  });
+});
 
 describe('outbox sender 429 retries (issue #37)', () => {
   it('waits retry_after after a 429 and retries the same send', async () => {

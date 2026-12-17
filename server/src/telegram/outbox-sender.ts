@@ -28,6 +28,7 @@ import { mediaTypes, outbox, projects, receipts, type OutboxEvent } from '../db/
 import { TelegramRateLimitedError, type SentTelegramMessage, type TelegramClient } from './client.js';
 import type { Clock } from './clock.js';
 import { buildOutboxEventCaption } from './outbox-caption.js';
+import { createSendPacer } from './send-pacing.js';
 import type { SenderWait } from './sender-wait.js';
 
 /**
@@ -286,6 +287,11 @@ export function createOutboxSender(dependencies: OutboxSenderDependencies): Outb
   const { database, telegramClient, photoStorageDirectory, clock, logger, senderWait } =
     dependencies;
 
+  // Pacing history for this sender instance (issue #37): it persists
+  // across drain cycles, so the group limits hold across cycles too; a
+  // restart starts with an empty history (see send-pacing.ts).
+  const sendPacer = createSendPacer();
+
   /**
    * Persists the attempts counter right after a send attempt (issue #37).
    * The counter is delivery state, so it is written to the database per
@@ -324,6 +330,17 @@ export function createOutboxSender(dependencies: OutboxSenderDependencies): Outb
     // coming therefore also ends at the same bound.
     while (attemptsUsed < MAX_SEND_ATTEMPTS) {
       attemptsUsed += 1;
+
+      // Pacing gate (issue #37, decision #9): wait out the gap the limits
+      // require before this send, then record the attempt instant. The
+      // gate runs before EVERY attempt — 429 retries included — so no
+      // path around the limits exists.
+      const pacingWaitMs = sendPacer.waitMillisecondsBeforeNextSend(clock.now());
+      if (pacingWaitMs > 0) {
+        await senderWait.pause(pacingWaitMs);
+      }
+      sendPacer.recordSendAttempt(clock.now());
+
       try {
         // Photo present: upload it from its absolute local path (decision
         // #9). Photo absent («свои носители» may have none): the one
