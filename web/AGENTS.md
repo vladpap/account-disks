@@ -36,3 +36,13 @@ RULES:
   upgrade --from <old version> --apply   run after a dependency bump
 To remove this block, run `astryx init --remove-agents`, which removes it from the agent files at the project root and in the folder you run it in; from any other file it leaves, delete everything from ASTRYX:START to ASTRYX:END.
 <!-- ASTRYX:END -->
+
+## Dependencies
+
+- `@stylexjs/stylex` is declared even though `web/src` never imports it:
+  `@astryxdesign/core` lists it as a peer dependency and its dist imports
+  it at runtime (Selector/selectorPresentation.stylex). pnpm would fill
+  the peer gap itself (auto-install-peers), but the declaration keeps the
+  requirement explicit and keeps `astryx doctor`'s peer-deps check green.
+  Do not remove it; do not use the StyleX compiler (forbidden above) —
+  the package is here for Core's runtime, not for our code.
