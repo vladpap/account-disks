@@ -20,6 +20,7 @@ import { PhotoThumbnail } from '../../screens/photo-thumbnail.js';
 import { useScreenData } from '../../screens/screen-data.js';
 import { DataLoadError, SkeletonRows } from '../../screens/screen-data-views.js';
 import { ChangeLogEntryRow } from '../journal-entry.js';
+import { PhotoReplaceAction } from './photo-replace/photo-replace-action.js';
 import {
   fetchReceiptCardScreenData,
   parseReceiptIdParam,
@@ -28,6 +29,7 @@ import {
 import { buildReceiptCardDetailView } from './receipt-card-view.js';
 import { ReceiptEditAction } from './receipt-edit/receipt-edit-action.js';
 import { DELETED_MARKER_LABEL } from './receipt-registry-rows.js';
+import { ReceiptLifecycleActions } from './receipt-lifecycle/receipt-lifecycle-actions.js';
 
 /**
  * The admin card screen (issue #50, spec #20): one card with every
@@ -257,6 +259,23 @@ export function ReceiptCardScreen({ apiClient }: ReceiptCardScreenProps) {
                 action affordances here — «Исправить» (#51),
                 «Удалить»/«Восстановить» (#52), «Заменить фото» (#56).
                 Issue #50 is read-only and leaves the slot empty. */}
+            {/* Issue #52: the lifecycle actions — «Удалить» for a live
+                card, «Восстановить» for a deleted one. The component is
+                self-contained (confirmation dialog, request, failure
+                copy, refresh-bus emit); the delete stamp of the detail
+                answer decides which action renders. It shows only once
+                the card is ready. */}
+            {foundData !== null ? (
+              <ReceiptLifecycleActions
+                apiClient={apiClient}
+                receiptId={receiptId}
+                cardTitle={cardView?.titleLine ?? 'Карточка'}
+                deletedAt={foundData.card.deletedAt}
+              />
+            ) : null}
+            {foundData !== null ? (
+              <PhotoReplaceAction apiClient={apiClient} card={foundData.card} onReplaced={retry} />
+            ) : null}
             {/* Ticket #51: the «Исправить» correction action; onSaved
                 wires the screen's refetch — the save ritual's bus emit
                 refetches this screen through useScreenData as well, and
