@@ -226,3 +226,16 @@ export interface SystemStatusNotification extends Record<string, unknown> {
   /** When the sender delivered it, UTC ISO 8601; null while undelivered. */
   readonly sentAt: string | null;
 }
+
+/**
+ * The backup mark of GET /api/system-status/backup (ticket #68, spec
+ * #20, story 20) — server/src/domain/backup-mark.ts
+ * (SystemStatusBackupMark). The value is the UTC ISO 8601 timestamp
+ * the backup job wrote into its marker file in the data directory;
+ * null is the honest «бэкапов не было» state (no file, unreadable
+ * file, or corrupt content) — never an error.
+ */
+export interface SystemStatusBackupMark {
+  /** The last successful backup instant, UTC ISO 8601; null when there is no readable mark. */
+  readonly lastBackupAt: string | null;
+}
