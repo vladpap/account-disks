@@ -19,8 +19,9 @@ import { resolveProjectId, type ProjectSelector } from './projects.js';
  * Every action writes the card row, the immutable change-log entry, and the
  * outbox row in one transaction, following the lifecycle in
  * docs/data-model.md. This module covers intake («поступление»), handover
- * («отдача»), and «свои носители» (own media), plus the filtered card list
- * and the «в наличии» counter the interfaces read (issue #26).
+ * («отдача»), «свои носители» (own media), the administrator card
+ * correction (issue #28), plus the filtered card list and the «в наличии»
+ * counter the interfaces read (issue #26).
  */
 
 /**
@@ -116,6 +117,41 @@ export interface CreateOwnMediaReceiptCommand {
   author: Member;
 }
 
+/** The receipt columns an administrator may correct (issue #28). */
+type EditableReceiptColumn =
+  | 'mediaTypeId'
+  | 'quantity'
+  | 'projectId'
+  | 'naming'
+  | 'intakeDate'
+  | 'intakeNote'
+  | 'handoverDate'
+  | 'handoverNote';
+
+/**
+ * The receipt values an edit may change: the issue #28 editable subset of
+ * the stored row. `kind` is not among them — it is immutable after
+ * creation (docs/data-model.md); `photoPath` belongs to the photo-replacement
+ * slice (issue #32), the soft-delete stamps to the delete/restore slice
+ * (issue #29), and the author ids are attribution the server sets, never
+ * correctable input.
+ */
+type EditableReceiptValues = Partial<Pick<typeof receipts.$inferSelect, EditableReceiptColumn>>;
+
+/** Everything the admin-correction operation needs; the caller validates the inputs. */
+export interface EditReceiptCommand {
+  /** The card to correct. */
+  receiptId: number;
+  /**
+   * The provided corrections. Only keys present are considered: a key
+   * absent from the object, or present with a value equal to the stored
+   * one, changes nothing and logs nothing (issue #28).
+   */
+  changes: EditableReceiptValues;
+  /** The authenticated administrator the correction is attributed to. */
+  author: Member;
+}
+
 /** Narrows a stored kind string to the schema's ReceiptKind union. */
 function isReceiptKind(value: string): value is ReceiptKind {
   return value === 'intake' || value === 'own_media';
@@ -154,6 +190,48 @@ function requireValidQuantity(quantity: number): void {
   if (quantity < 1) {
     throw new HttpError(400, 'validation_failed', 'Quantity must be at least 1');
   }
+}
+
+/** One field correction as it goes into the change log («было → стало»). */
+interface FieldCorrection {
+  /** The card field name, stored as the change-log field. */
+  field: EditableReceiptColumn;
+  /** «Было» — the previous value as text; null stays null. */
+  oldValue: string | null;
+  /** «Стало» — the new value as text; null stays null. */
+  newValue: string | null;
+}
+
+/**
+ * Records one field correction when the provided value differs from the
+ * stored one (issue #28): the UPDATE column and the «было → стало»
+ * change-log row. A field that is absent from the correction or provided
+ * with an equal value produces nothing — the journal only carries real
+ * changes, and the UPDATE only touches changed columns.
+ *
+ * @param field The card field being considered.
+ * @param storedValue The value currently stored on the card.
+ * @param providedValue The value from the correction body; undefined when
+ *   the body did not provide the field.
+ * @param updates The UPDATE values collected across the corrections.
+ * @param corrections The change-log rows collected across the corrections.
+ */
+function considerFieldCorrection<K extends EditableReceiptColumn>(
+  field: K,
+  storedValue: (typeof receipts.$inferSelect)[K],
+  providedValue: (typeof receipts.$inferSelect)[K] | undefined,
+  updates: EditableReceiptValues,
+  corrections: FieldCorrection[],
+): void {
+  if (providedValue === undefined || providedValue === storedValue) {
+    return;
+  }
+  updates[field] = providedValue;
+  corrections.push({
+    field,
+    oldValue: storedValue === null ? null : String(storedValue),
+    newValue: providedValue === null ? null : String(providedValue),
+  });
 }
 
 /**
@@ -474,6 +552,118 @@ export function handOverReceipt(database: AppDatabase, command: HandOverReceiptC
       receiptId: command.receiptId,
       createdAtUtc: handoverTimestampUtc,
     });
+
+    // The row existed at the top of the transaction and was updated inside
+    // it; the re-read cannot miss it.
+    const updatedReceipt = tx
+      .select()
+      .from(receipts)
+      .where(eq(receipts.id, command.receiptId))
+      .get()!;
+    return toReceiptCard(updatedReceipt);
+  });
+}
+
+/**
+ * Corrects the fields of an existing card (issue #28, spec story 13–14):
+ * an administrator fixes participant mistakes in any card field, including
+ * the business dates. One transaction: the card row is loaded, the diff
+ * between the provided values and the stored values is computed, only the
+ * changed columns are updated, and the change journal (glossary:
+ * «журнал изменений») gains one «edited» row per changed field with the
+ * «было → стало» values, the correcting administrator as author, and the
+ * edit time. Fields absent from the command, or provided with an equal
+ * value, produce no rows; a correction that changes nothing still answers
+ * with the unchanged card.
+ *
+ * `kind` is not among the correctable fields — it is immutable after
+ * creation (docs/data-model.md); the route's strict body schema rejects
+ * it. Soft-deleted cards carry no special rule: administrators may edit
+ * them (decision #3 hides deleted cards from participants only).
+ *
+ * @param database The database to run the transaction on.
+ * @param command The validated correction command.
+ * @returns The updated receipt card.
+ * @throws HttpError 404 "receipt_not_found" when the card does not exist;
+ *   400 "media_type_not_found" when the provided media type is not in the
+ *   reference list; 400 "project_not_found" when the provided project does
+ *   not exist; 400 "validation_failed" when the provided quantity is below
+ *   1; any database failure rolls the whole transaction back.
+ */
+export function editReceipt(database: AppDatabase, command: EditReceiptCommand): ReceiptCard {
+  // Domain-level backstop for the batch-size invariant (spec #17:
+  // invariants hold at schema AND domain level), the same check the
+  // creating operations run; the route's zod schema rejects quantity < 1
+  // first.
+  if (command.changes.quantity !== undefined) {
+    requireValidQuantity(command.changes.quantity);
+  }
+
+  const editedAtUtc = new Date().toISOString();
+
+  return database.transaction((tx) => {
+    const existingReceipt = tx
+      .select()
+      .from(receipts)
+      .where(eq(receipts.id, command.receiptId))
+      .get();
+    if (existingReceipt === undefined) {
+      throw new HttpError(404, 'receipt_not_found', `Receipt ${command.receiptId} does not exist`);
+    }
+    // Deleted cards carry no special rule here: administrators may edit
+    // them (decision #3 hides deleted cards from participants only).
+
+    // Reference checks run inside the transaction, like the creating
+    // operations, so a correction can never point at a missing reference.
+    if (command.changes.mediaTypeId !== undefined) {
+      requireExistingMediaTypeId(tx, command.changes.mediaTypeId);
+    }
+    if (command.changes.projectId !== undefined) {
+      // The existing branch of resolveProjectId answers 400
+      // "project_not_found" for a missing project — the same code the
+      // intake and own-media forms produce.
+      resolveProjectId(
+        tx,
+        { kind: 'existing', projectId: command.changes.projectId },
+        command.author.telegramUserId,
+        editedAtUtc,
+      );
+    }
+
+    // The diff: only provided fields that differ from the stored value are
+    // updated and logged (issue #28 — no rows for unchanged fields).
+    const updates: EditableReceiptValues = {};
+    const corrections: FieldCorrection[] = [];
+    considerFieldCorrection('mediaTypeId', existingReceipt.mediaTypeId, command.changes.mediaTypeId, updates, corrections);
+    considerFieldCorrection('quantity', existingReceipt.quantity, command.changes.quantity, updates, corrections);
+    considerFieldCorrection('projectId', existingReceipt.projectId, command.changes.projectId, updates, corrections);
+    considerFieldCorrection('naming', existingReceipt.naming, command.changes.naming, updates, corrections);
+    considerFieldCorrection('intakeDate', existingReceipt.intakeDate, command.changes.intakeDate, updates, corrections);
+    considerFieldCorrection('intakeNote', existingReceipt.intakeNote, command.changes.intakeNote, updates, corrections);
+    considerFieldCorrection('handoverDate', existingReceipt.handoverDate, command.changes.handoverDate, updates, corrections);
+    considerFieldCorrection('handoverNote', existingReceipt.handoverNote, command.changes.handoverNote, updates, corrections);
+
+    if (corrections.length > 0) {
+      tx.update(receipts)
+        .set(updates)
+        .where(eq(receipts.id, command.receiptId))
+        .run();
+
+      // One «edited» row per changed field, all sharing the request's
+      // single «now» (docs/data-model.md lifecycle). An edit has no outbox
+      // event: only the three lifecycle events exist.
+      for (const correction of corrections) {
+        insertChangeLogEntry(tx, {
+          receiptId: command.receiptId,
+          timestampUtc: editedAtUtc,
+          authorId: command.author.telegramUserId,
+          action: 'edited',
+          field: correction.field,
+          oldValue: correction.oldValue,
+          newValue: correction.newValue,
+        });
+      }
+    }
 
     // The row existed at the top of the transaction and was updated inside
     // it; the re-read cannot miss it.

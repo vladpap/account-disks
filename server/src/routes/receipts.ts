@@ -1,11 +1,12 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { requireAuthenticatedMember, requireMember } from '../auth/middleware.js';
+import { requireAdmin, requireAuthenticatedMember, requireMember } from '../auth/middleware.js';
 import type { AppDatabase } from '../db/client.js';
 import { HttpError } from '../errors.js';
 import {
   createIntakeReceipt,
   createOwnMediaReceipt,
+  editReceipt,
   getInStockCounter,
   getReceiptById,
   handOverReceipt,
@@ -25,13 +26,13 @@ import {
 import type { ProjectSelector } from '../domain/projects.js';
 
 /**
- * The receipt routes (issues #24–26): POST /api/receipts records an intake
+ * The receipt routes (issues #24–26, #28): POST /api/receipts records an intake
  * («поступление») from the mini app's short form; GET /api/receipts lists
  * cards with filters and the «в наличии» counter; GET /api/receipts/:id
- * reads one card back; POST /api/receipts/:id/handover marks a «в наличии»
+ * reads one card back; PATCH /api/receipts/:id is the administrator card
+ * correction (issue #28); POST /api/receipts/:id/handover marks a «в наличии»
  * card as handed over («отдача»); POST /api/receipts/own-media records
- * «свои носители», which are born already handed over. The admin
- * corrections arrive with their own tickets.
+ * «свои носители», which are born already handed over.
  */
 
 /** Multipart part name that carries the photo file. */
@@ -79,6 +80,33 @@ const receiptIdParamsSchema = z.object({
 const handoverBodySchema = z.object({
   handoverNote: z.string().optional(),
 });
+
+/**
+ * Validation schema for the admin card-correction body (issue #28).
+ *
+ * Strict: an unknown key — including the immutable `kind`, `photoPath`,
+ * the soft-delete stamps, and the author ids — is rejected with 400
+ * validation_failed, so a non-editable field can never slip into a
+ * correction. Dates are 'YYYY-MM-DD' business dates (zod checks the
+ * calendar date); text fields follow the form convention — an empty or
+ * whitespace-only value stores as null and clears the field. At least one
+ * editable field is required: an empty correction is not a request.
+ */
+const receiptEditBodySchema = z
+  .object({
+    mediaTypeId: z.coerce.number().int().min(1).optional(),
+    quantity: z.coerce.number().int().min(1).optional(),
+    projectId: z.coerce.number().int().min(1).optional(),
+    naming: z.string().optional(),
+    intakeDate: z.iso.date().optional(),
+    intakeNote: z.string().optional(),
+    handoverDate: z.iso.date().optional(),
+    handoverNote: z.string().optional(),
+  })
+  .strict()
+  .refine((body) => Object.values(body).some((value) => value !== undefined), {
+    message: 'Provide at least one card field to correct',
+  });
 
 /**
  * Validation schema for the own-media («свои носители») short form.
@@ -286,6 +314,14 @@ function createCardWithPhotoRollback(
  * GET /api/receipts/:id reads one card back. Soft-deleted cards are hidden
  * from participants and shown to administrators (decision #3).
  *
+ * PATCH /api/receipts/:id is the administrator card correction (issue
+ * #28): any field of the card, including the business dates, provided as
+ * JSON; `kind` is immutable and the strict body schema rejects it. Every
+ * changed field is logged as its own «edited» change-journal row with the
+ * «было → стало» values, the author, and the time (domain operation);
+ * unchanged fields produce no rows. Participants are rejected with 403
+ * "forbidden" by the requireAdmin guard.
+ *
  * POST /api/receipts/:id/handover stamps a «в наличии» card with today's
  * Moscow date and the authenticated member as handover author; the card
  * update, change-log entry, and outbox row share one transaction.
@@ -297,7 +333,8 @@ function createCardWithPhotoRollback(
  * transaction.
  *
  * All routes require an authenticated member — participants and
- * administrators alike.
+ * administrators alike; the card correction additionally requires the
+ * administrator role (requireAdmin, 403 "forbidden" for participants).
  *
  * @param app The Fastify instance to register the routes on.
  * @param database The Drizzle instance to query.
@@ -357,6 +394,32 @@ export function registerReceiptRoutes(
       // answer either way, so existence is not leaked (decision #3).
       throw new HttpError(404, 'receipt_not_found', `Receipt ${id} does not exist`);
     }
+    return reply.status(200).send(card);
+  });
+
+  // PATCH /api/receipts/:id — administrator card correction (issue #28):
+  // any field of the card, including the business dates; `kind` is
+  // immutable and the strict body schema rejects it. Every changed field
+  // lands in the change journal as its own «edited» row (domain operation).
+  app.patch('/api/receipts/:id', { preHandler: requireAdmin }, async (request, reply) => {
+    const { id } = receiptIdParamsSchema.parse(request.params);
+    const body = receiptEditBodySchema.parse(request.body ?? {});
+    const card = editReceipt(database, {
+      receiptId: id,
+      changes: {
+        ...(body.mediaTypeId !== undefined && { mediaTypeId: body.mediaTypeId }),
+        ...(body.quantity !== undefined && { quantity: body.quantity }),
+        ...(body.projectId !== undefined && { projectId: body.projectId }),
+        ...(body.naming !== undefined && { naming: optionalTextToNullable(body.naming) }),
+        ...(body.intakeDate !== undefined && { intakeDate: body.intakeDate }),
+        ...(body.intakeNote !== undefined && { intakeNote: optionalTextToNullable(body.intakeNote) }),
+        ...(body.handoverDate !== undefined && { handoverDate: body.handoverDate }),
+        ...(body.handoverNote !== undefined && { handoverNote: optionalTextToNullable(body.handoverNote) }),
+      },
+      // Attribution is automatic and trusted (issue #28): the change-log
+      // rows carry the correcting administrator, never an id from the body.
+      author: requireAuthenticatedMember(request),
+    });
     return reply.status(200).send(card);
   });
 
