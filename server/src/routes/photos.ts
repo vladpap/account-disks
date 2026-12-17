@@ -55,6 +55,15 @@ const CONTENT_TYPE_BY_EXTENSION: Record<'jpg' | 'png', string> = {
 };
 
 /**
+ * Photo cache lifetime in seconds: 24 hours. The uuid file name makes
+ * the bytes immutable — a replaced photo is stored under a new uuid and
+ * a new URL — so the browser may keep the file for a full day without
+ * risk of serving stale bytes; "private" keeps authenticated photo
+ * bytes out of shared caches.
+ */
+const PHOTO_CACHE_MAX_AGE_SECONDS = 86400;
+
+/**
  * Registers the photo-serving route (issue #70).
  *
  * @param app The Fastify instance to register the route on.
@@ -74,7 +83,7 @@ export function registerPhotoRoutes(app: FastifyInstance, photoStorageDirectory:
     const extension = fileName.slice(fileName.lastIndexOf('.') + 1) as 'jpg' | 'png';
     return reply
       .header('Content-Type', CONTENT_TYPE_BY_EXTENSION[extension])
-      .header('Cache-Control', 'private, max-age=86400, immutable')
+      .header('Cache-Control', `private, max-age=${PHOTO_CACHE_MAX_AGE_SECONDS}, immutable`)
       .status(200)
       .send(photoBytes);
   });

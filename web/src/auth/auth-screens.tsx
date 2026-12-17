@@ -3,6 +3,7 @@ import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { Spinner } from '@astryxdesign/core/Spinner';
 import { Button } from '@astryxdesign/core/Button';
 import { NETWORK_FAILURE_MESSAGE } from '../api/failure-copy.js';
+import { fullViewportHeight } from '../screens/frame-styles.js';
 import type { AuthFailureState } from './auth-state.js';
 
 /**
@@ -18,15 +19,11 @@ import type { AuthFailureState } from './auth-state.js';
  * «доступ запрещён». The server's English error messages are never
  * shown (story 25): the UI maps the status to these texts instead.
  *
- * The full-viewport centering uses 100dvh (dynamic viewport height) so
- * the state holds its position while the Telegram webview's keyboard or
- * toolbars resize the page.
+ * The full-viewport centering uses the dynamic viewport height
+ * (fullViewportHeight in screens/frame-styles.ts — its one documented
+ * raw-value exception) so the state holds its position while the
+ * Telegram webview's keyboard or toolbars resize the page.
  */
-
-/** Fills the dynamic viewport height and centers its single child. */
-const fullViewportCentered = {
-  height: '100dvh',
-} as const;
 
 /**
  * The in-flight state while GET /api/me decides the session.
@@ -36,7 +33,7 @@ const fullViewportCentered = {
  */
 export function CheckingScreen() {
   return (
-    <VStack hAlign="center" vAlign="center" style={fullViewportCentered}>
+    <VStack hAlign="center" vAlign="center" height={fullViewportHeight}>
       <Spinner label="Проверка доступа" />
     </VStack>
   );
@@ -50,7 +47,7 @@ export function CheckingScreen() {
  */
 export function OutsideTelegramScreen() {
   return (
-    <VStack hAlign="center" vAlign="center" style={fullViewportCentered}>
+    <VStack hAlign="center" vAlign="center" height={fullViewportHeight}>
       <EmptyState
         title="откройте в Telegram"
         description="Mini app работает внутри Telegram. Откройте её по ссылке из закреплённого сообщения в чате учёта."
@@ -133,7 +130,7 @@ export function AuthFailureScreen({ failure, onRetry }: AuthFailureScreenProps) 
       />
     );
   return (
-    <VStack hAlign="center" vAlign="center" style={fullViewportCentered}>
+    <VStack hAlign="center" vAlign="center" height={fullViewportHeight}>
       <EmptyState title={copy.title} description={copy.description} actions={retryAction} />
     </VStack>
   );

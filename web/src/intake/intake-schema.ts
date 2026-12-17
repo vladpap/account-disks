@@ -50,7 +50,7 @@ export const PHOTO_FIELD_NAME = 'photo';
 /** Largest accepted photo size in bytes: 10 MB; mirrors MAX_PHOTO_BYTES. */
 export const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 
-/** The image formats the intake form accepts; mirrors server/photos.ts. */
+/** The image formats the intake form accepts; mirrors server/src/domain/photos.ts. */
 export type ImageFormat = 'jpeg' | 'png';
 
 /** First three bytes shared by every JPEG file (JFIF, Exif, ...). */
