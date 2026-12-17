@@ -26,6 +26,7 @@ import {
   type ProjectScreenData,
 } from '../api/project-screen-data.js';
 import { dataRefreshBus } from '../data/refresh-bus.js';
+import { HandoverSheet, type HandoverTarget } from '../handover/handover-sheet.js';
 import {
   filterReceiptsBySegment,
   type SegmentValue,
@@ -54,7 +55,12 @@ import { screenFrameStyles } from './frame-styles.js';
  *   an EmptyState, and a failed load an error Banner with a retry;
  * - after every action the data refresh bus refetches the screen
  *   (решение #5), so a handover made from a card (ticket #44) moves
- *   the card between segments immediately.
+ *   the card between segments immediately;
+ * - ticket #44: a «в наличии» card carries the «Отдать» button (in the
+ *   row's endContent — see receipt-card-row.tsx); it opens the handover
+ *   bottom sheet over this screen with the card's summary, and the
+ *   screen owns the sheet's overlay state (the selected card), beside
+ *   the router like the panel sheets in action-overlays.tsx.
  *
  * A route parameter that is not a positive integer is a stale or hand-
  * made deep link: the screen redirects to the main screen instead of
@@ -100,6 +106,12 @@ export function ProjectScreen({ apiClient }: ProjectScreenProps) {
   // Bumping the attempt re-runs the load effect: the retry path of the
   // error banner and the refresh bus notifications.
   const [loadAttempt, setLoadAttempt] = useState(0);
+  // Ticket #44 overlay state: the card the «Отдать» button selected for
+  // the handover sheet, or null when no handover is open. The sheet
+  // lives beside the router here (like the panel sheets in
+  // action-overlays.tsx) because the card data — the media type name and
+  // the project name — belongs to this screen.
+  const [handoverTarget, setHandoverTarget] = useState<HandoverTarget | null>(null);
 
   useEffect(() => {
     if (projectId === null) {
@@ -246,6 +258,11 @@ export function ProjectScreen({ apiClient }: ProjectScreenProps) {
       return <EmptyState title={copy.title} description={copy.description} />;
     }
 
+    // Rows render only in the ready branch, so the project name is
+    // available here; the fallback keeps the closure total anyway.
+    const projectName =
+      screenState.kind === 'ready' ? (screenState.data.project?.name ?? '') : '';
+
     return (
       <List hasDividers>
         {visibleReceipts.map((receipt) => (
@@ -254,6 +271,13 @@ export function ProjectScreen({ apiClient }: ProjectScreenProps) {
             apiClient={apiClient}
             receipt={receipt}
             mediaTypeName={mediaTypeNameOf(receipt)}
+            onHandover={() =>
+              setHandoverTarget({
+                receipt,
+                mediaTypeName: mediaTypeNameOf(receipt),
+                projectName,
+              })
+            }
           />
         ))}
       </List>
@@ -261,55 +285,70 @@ export function ProjectScreen({ apiClient }: ProjectScreenProps) {
   }
 
   return (
-    <Layout
-      height="fill"
-      header={
-        <LayoutHeader hasDivider>
-          <HStack gap={3} vAlign="center" wrap="wrap">
-            <StackItem size="fill">
-              <HStack gap={2} vAlign="center">
-                <Button
-                  label="Назад"
-                  variant="ghost"
-                  size="sm"
-                  icon={<Icon icon="chevronLeft" size="sm" />}
-                  onClick={() => navigate('/')}
+    <>
+      <Layout
+        height="fill"
+        header={
+          <LayoutHeader hasDivider>
+            <HStack gap={3} vAlign="center" wrap="wrap">
+              <StackItem size="fill">
+                <HStack gap={2} vAlign="center">
+                  <Button
+                    label="Назад"
+                    variant="ghost"
+                    size="sm"
+                    icon={<Icon icon="chevronLeft" size="sm" />}
+                    onClick={() => navigate('/')}
+                  />
+                  <Heading level={1}>
+                    {screenState.kind === 'ready' && screenState.data.project !== null
+                      ? screenState.data.project.name
+                      : 'Проект'}
+                  </Heading>
+                </HStack>
+              </StackItem>
+              <SegmentedControl
+                label="Сегмент поступлений"
+                value={segment}
+                onChange={(value) =>
+                  // The control only offers the two segment values; any
+                  // other string falls back to the default segment.
+                  setSegment(value === HANDED_OVER_SEGMENT ? HANDED_OVER_SEGMENT : IN_STOCK_SEGMENT)
+                }
+                size="sm"
+              >
+                <SegmentedControlItem label="В наличии" value={IN_STOCK_SEGMENT} />
+                <SegmentedControlItem
+                  label="Отдан заказчику"
+                  value={HANDED_OVER_SEGMENT}
                 />
-                <Heading level={1}>
-                  {screenState.kind === 'ready' && screenState.data.project !== null
-                    ? screenState.data.project.name
-                    : 'Проект'}
-                </Heading>
-              </HStack>
-            </StackItem>
-            <SegmentedControl
-              label="Сегмент поступлений"
-              value={segment}
-              onChange={(value) =>
-                // The control only offers the two segment values; any
-                // other string falls back to the default segment.
-                setSegment(value === HANDED_OVER_SEGMENT ? HANDED_OVER_SEGMENT : IN_STOCK_SEGMENT)
-              }
-              size="sm"
-            >
-              <SegmentedControlItem label="В наличии" value={IN_STOCK_SEGMENT} />
-              <SegmentedControlItem
-                label="Отдан заказчику"
-                value={HANDED_OVER_SEGMENT}
-              />
-            </SegmentedControl>
-          </HStack>
-        </LayoutHeader>
-      }
-      content={
-        <LayoutContent role="main" padding={0}>
-          <VStack gap={0} style={screenFrameStyles.contentFill}>
-            <StackItem size="fill" style={screenFrameStyles.rows}>
-              {renderRowsArea()}
-            </StackItem>
-          </VStack>
-        </LayoutContent>
-      }
-    />
+              </SegmentedControl>
+            </HStack>
+          </LayoutHeader>
+        }
+        content={
+          <LayoutContent role="main" padding={0}>
+            <VStack gap={0} style={screenFrameStyles.contentFill}>
+              <StackItem size="fill" style={screenFrameStyles.rows}>
+                {renderRowsArea()}
+              </StackItem>
+            </VStack>
+          </LayoutContent>
+        }
+      />
+      {/* Ticket #44: the handover sheet opens over this screen from a
+          «в наличии» card's «Отдать» button (variant B: a sheet is not
+          a separate page). */}
+      <HandoverSheet
+        apiClient={apiClient}
+        isOpen={handoverTarget !== null}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) {
+            setHandoverTarget(null);
+          }
+        }}
+        target={handoverTarget}
+      />
+    </>
   );
 }

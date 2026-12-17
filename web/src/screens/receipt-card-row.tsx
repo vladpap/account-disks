@@ -1,3 +1,4 @@
+import { Button } from '@astryxdesign/core/Button';
 import { VStack } from '@astryxdesign/core/Layout';
 import { ListItem } from '@astryxdesign/core/List';
 import { Text } from '@astryxdesign/core/Text';
@@ -5,6 +6,7 @@ import type { ApiClient } from '../api/api-client.js';
 import type { ReceiptListItem } from '../api/types.js';
 import { buildReceiptCardView } from '../format/receipt-card.js';
 import { PhotoThumbnail } from './photo-thumbnail.js';
+import { isReceiptInStock } from './project-segments.js';
 
 /**
  * One receipt card row of the project screen (ticket #43, story 12).
@@ -19,13 +21,17 @@ import { PhotoThumbnail } from './photo-thumbnail.js';
  * (an <img src> cannot send the initData header) and rendered from a
  * revoked-on-unmount object URL.
  *
- * Ticket #44 hook: the «Отдать» button belongs here. For a card that
- * is «в наличии» (isReceiptInStock in project-segments.ts), render a
- * Button with label «Отдать» in the ListItem's endContent slot; its
- * onClick opens the handover bottom sheet that posts
- * POST /api/receipts/:id/handover (see api-surface §1). The row has
- * no onClick of its own, so the nested button will not fight a row
- * action; the endContent slot is the single place #44 needs to touch.
+ * Ticket #44 hook (implemented): for a card that is «в наличии»
+ * (isReceiptInStock in project-segments.ts — the server's own allow
+ * condition for the handover), a «Отдать» Button renders in the
+ * ListItem's endContent slot; its onClick opens the handover bottom
+ * sheet (web/src/handover/handover-sheet.tsx) that posts
+ * POST /api/receipts/:id/handover. Cards the server rejects with 409
+ * handover_not_allowed (own media, no intake date) never see the
+ * button; a 409 from a stale list still maps to human text in the
+ * sheet. The row has no onClick of its own, so the nested button will
+ * not fight a row action; endContent is the single place the ticket
+ * touches.
  */
 
 /** Props of the receipt card row. */
@@ -36,16 +42,23 @@ export interface ReceiptCardRowProps {
   receipt: ReceiptListItem;
   /** The media type name joined from GET /api/media-types. */
   mediaTypeName: string;
+  /**
+   * Opens the handover bottom sheet for this card (ticket #44). Only
+   * reachable through the «Отдать» button, which the row renders for
+   * «в наличии» cards alone.
+   */
+  onHandover: () => void;
 }
 
 /**
- * Renders one card of the project: photo, title, meta line, and the
- * note lines.
+ * Renders one card of the project: photo, title, meta line, the note
+ * lines, and — for «в наличии» cards — the «Отдать» action button.
  *
- * @param props The session client, the card, and its media type name.
+ * @param props The session client, the card, its media type name, and
+ *   the handover-sheet opener.
  * @returns The List row for the project screen's card list.
  */
-export function ReceiptCardRow({ apiClient, receipt, mediaTypeName }: ReceiptCardRowProps) {
+export function ReceiptCardRow({ apiClient, receipt, mediaTypeName, onHandover }: ReceiptCardRowProps) {
   const cardView = buildReceiptCardView(receipt, mediaTypeName);
 
   return (
@@ -71,8 +84,15 @@ export function ReceiptCardRow({ apiClient, receipt, mediaTypeName }: ReceiptCar
           ) : null}
         </VStack>
       }
-      // Ticket #44 hook: for in-stock cards, the «Отдать» Button goes
-      // here (endContent); see the module docstring.
+      // Ticket #44: the «Отдать» action belongs to «в наличии» cards
+      // only — the server rejects the handover of every other card
+      // (409 handover_not_allowed), so the button never appears for
+      // them (see the module docstring).
+      endContent={
+        isReceiptInStock(receipt) ? (
+          <Button label="Отдать" variant="secondary" size="sm" onClick={onHandover} />
+        ) : null
+      }
     />
   );
 }
