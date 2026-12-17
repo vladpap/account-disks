@@ -42,6 +42,7 @@ const RECEIPT_FIXTURE: ReceiptListItem = {
   photoPath: null,
   createdAt: '2026-12-01T10:00:00.000Z',
   deletedAt: null,
+  authorName: 'Автор Поступлений (@author)',
 };
 
 const COUNTER_FIXTURE = { receiptsInStock: 2, projectsInStock: 1 };
