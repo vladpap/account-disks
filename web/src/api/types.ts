@@ -13,6 +13,7 @@
  *   + authorName; the server mirrors of domain/receipts.ts)
  * - MediaTypeSummary ← server/src/routes/media-types.ts (MediaTypeSummary)
  * - InStockCounter, ReceiptListResponse ← server/src/routes/receipts.ts
+ * - AdministratorSummary ← server/src/domain/administrators.ts (issue #55)
  *
  * Business dates ('YYYY-MM-DD', Europe/Moscow) and the UTC ISO 8601
  * createdAt timestamp are typed as string on purpose: the calendar
@@ -114,6 +115,21 @@ export interface InStockCounter {
 export interface ReceiptListResponse {
   readonly receipts: ReceiptListItem[];
   readonly counter: InStockCounter;
+}
+
+/**
+ * One row of GET /api/admins (ticket #55, spec #20), ordered by
+ * telegramUserId — the administrator list the «Администраторы» screen
+ * manages. Mirrors AdministratorSummary in
+ * server/src/domain/administrators.ts.
+ */
+export interface AdministratorSummary {
+  /** Telegram user id; the identifier the revoke route takes. */
+  readonly telegramUserId: number;
+  /** Display name stored on the users row. */
+  readonly firstName: string;
+  /** Administrator flag; always true in this list (server contract). */
+  readonly isAdmin: boolean;
 }
 
 /**
