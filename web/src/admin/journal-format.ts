@@ -17,7 +17,9 @@
  *   never «продажа»; never «лог»/«аудит»);
  * - an edit's «было → стало» line resolves media type and project ids
  *   through the справочник names the screen loaded, falling back to the
- *   raw stored value when a name is missing.
+ *   raw stored value when a name is missing. The id→name maps are
+ *   built by buildReferenceNameMaps below — the single construction
+ *   seam the journal, card, and registry screens share.
  *
  * Values outside the server's contracts (an unknown action or field, a
  * timestamp that is not a UTC instant) are contract breaches the server
@@ -26,7 +28,12 @@
  * formatBusinessDate).
  */
 
-import type { ChangeLogAction, ChangeLogEntry } from '../api/types.js';
+import type {
+  ChangeLogAction,
+  ChangeLogEntry,
+  MediaTypeSummary,
+  ProjectSummary,
+} from '../api/types.js';
 import { formatInstantForAdminDisplay } from '../format/instant-display.js';
 import { MISSING_FIELD_PLACEHOLDER } from '../format/missing-field-placeholder.js';
 
@@ -104,6 +111,31 @@ export interface ChangeLogReferenceNames {
   readonly mediaTypeNameById: ReadonlyMap<number, string>;
   /** Project name by id (GET /api/projects). */
   readonly projectNameById: ReadonlyMap<number, string>;
+}
+
+/**
+ * Builds the справочник id→name maps from the lists a screen loaded.
+ *
+ * The single construction seam for the joins above: the journal screen
+ * loader, the card screen loader, and the registry screen all map the
+ * GET /api/media-types and GET /api/projects answers the same way, so
+ * the id→name direction and the lookup keys live here once instead of
+ * as a `new Map(list.map(...))` in three places.
+ *
+ * @param mediaTypes The media-type list from GET /api/media-types.
+ * @param projects The project list from GET /api/projects.
+ * @returns The id→name maps; an empty list yields an empty map, and a
+ *   duplicate id follows Map semantics (the last entry wins — the
+ *   server's справочники have unique ids, so this never fires).
+ */
+export function buildReferenceNameMaps(
+  mediaTypes: MediaTypeSummary[],
+  projects: ProjectSummary[],
+): ChangeLogReferenceNames {
+  return {
+    mediaTypeNameById: new Map(mediaTypes.map((mediaType) => [mediaType.id, mediaType.name])),
+    projectNameById: new Map(projects.map((project) => [project.id, project.name])),
+  };
 }
 
 /** The display lines of one journal entry row. */

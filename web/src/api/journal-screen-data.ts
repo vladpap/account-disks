@@ -17,7 +17,7 @@
  * as fetchProjectScreenData).
  */
 
-import type { ChangeLogReferenceNames } from '../admin/journal-format.js';
+import { buildReferenceNameMaps, type ChangeLogReferenceNames } from '../admin/journal-format.js';
 import type { ApiClient } from './api-client.js';
 import type { ChangeLogEntry, MediaTypeSummary, ProjectSummary } from './types.js';
 
@@ -44,9 +44,6 @@ export async function fetchJournalScreenData(apiClient: ApiClient): Promise<Jour
   ]);
   return {
     entries,
-    referenceNames: {
-      mediaTypeNameById: new Map(mediaTypes.map((mediaType) => [mediaType.id, mediaType.name])),
-      projectNameById: new Map(projects.map((project) => [project.id, project.name])),
-    },
+    referenceNames: buildReferenceNameMaps(mediaTypes, projects),
   };
 }

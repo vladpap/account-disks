@@ -27,7 +27,7 @@
 
 import { ApiError } from '../../api/api-client.js';
 import type { ApiClient } from '../../api/api-client.js';
-import type { ChangeLogReferenceNames } from '../journal-format.js';
+import { buildReferenceNameMaps, type ChangeLogReferenceNames } from '../journal-format.js';
 import type {
   ChangeLogEntry,
   MediaTypeSummary,
@@ -113,9 +113,6 @@ export async function fetchReceiptCardScreenData(
     kind: 'found',
     card,
     history,
-    referenceNames: {
-      mediaTypeNameById: new Map(mediaTypes.map((mediaType) => [mediaType.id, mediaType.name])),
-      projectNameById: new Map(projects.map((project) => [project.id, project.name])),
-    },
+    referenceNames: buildReferenceNameMaps(mediaTypes, projects),
   };
 }

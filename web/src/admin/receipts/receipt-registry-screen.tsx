@@ -19,6 +19,7 @@ import { List, ListItem } from '@astryxdesign/core/List';
 import { Selector } from '@astryxdesign/core/Selector';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import type { ApiClient } from '../../api/api-client.js';
+import { buildReferenceNameMaps } from '../journal-format.js';
 import {
   NO_DATE_FILTERS,
   type RegistryDateFilters,
@@ -226,19 +227,21 @@ export function AdminReceiptRegistryScreen({ apiClient }: AdminReceiptRegistrySc
       );
     }
 
-    const projectNameById = new Map<number, string>(
-      screenState.data.projects.map((project) => [project.id, project.name]),
-    );
-    const mediaTypeNameById = new Map<number, string>(
-      screenState.data.mediaTypes.map((mediaType) => [mediaType.id, mediaType.name]),
+    // The справочник id→name joins the row lines resolve through (the
+    // shared builder the journal and card loaders use).
+    const referenceNames = buildReferenceNameMaps(
+      screenState.data.mediaTypes,
+      screenState.data.projects,
     );
 
     return (
       <List hasDividers>
         {matchedReceipts.map((receipt) => {
           const rowView = buildAdminReceiptRowView(receipt, {
-            projectName: projectNameById.get(receipt.projectId) ?? 'Проект не найден',
-            mediaTypeName: mediaTypeNameById.get(receipt.mediaTypeId) ?? 'Тип не найден',
+            projectName:
+              referenceNames.projectNameById.get(receipt.projectId) ?? 'Проект не найден',
+            mediaTypeName:
+              referenceNames.mediaTypeNameById.get(receipt.mediaTypeId) ?? 'Тип не найден',
           });
           return (
             <ListItem

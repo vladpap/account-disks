@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ChangeLogEntry } from '../api/types.js';
 import {
   buildChangeLogEntryView,
+  buildReferenceNameMaps,
   formatChangeLogAction,
   formatChangeLogField,
   type ChangeLogReferenceNames,
@@ -18,7 +19,10 @@ import {
  * справочник names joined in. The entry's UTC instant rides through
  * formatInstantForAdminDisplay (format/instant-display.ts), the admin
  * screens' single instant formatter, which pins its own display
- * contract in its own tests.
+ * contract in its own tests. The tests below also pin
+ * buildReferenceNameMaps — the single construction seam of the
+ * справочник id→name maps the journal, card, and registry screens
+ * join with.
  *
  * The expected strings below are literals written from the spec and the
  * glossary, not recomputed from the implementation: a test run in any
@@ -186,5 +190,32 @@ describe('buildChangeLogEntryView', () => {
     expect(() =>
       buildChangeLogEntryView(entryWith({ timestamp: 'вчера' }), NO_REFERENCE_NAMES),
     ).toThrow(RangeError);
+  });
+});
+
+describe('buildReferenceNameMaps', () => {
+  it('maps both справочник lists to their id→name maps', () => {
+    const referenceNames = buildReferenceNameMaps(
+      [
+        { id: 1, name: 'диск' },
+        { id: 2, name: 'LTO-кассета' },
+      ],
+      [{ id: 7, name: 'Проект А', receiptsCount: 3, photoPath: null }],
+    );
+
+    expect(referenceNames.mediaTypeNameById.get(1)).toBe('диск');
+    expect(referenceNames.mediaTypeNameById.get(2)).toBe('LTO-кассета');
+    expect(referenceNames.projectNameById.get(7)).toBe('Проект А');
+    // An id missing from a list is a lookup miss, never a crash: the
+    // display falls back to the raw stored value.
+    expect(referenceNames.mediaTypeNameById.get(99)).toBeUndefined();
+    expect(referenceNames.projectNameById.get(99)).toBeUndefined();
+  });
+
+  it('yields empty maps for empty lists', () => {
+    const referenceNames = buildReferenceNameMaps([], []);
+
+    expect(referenceNames.mediaTypeNameById.size).toBe(0);
+    expect(referenceNames.projectNameById.size).toBe(0);
   });
 });
