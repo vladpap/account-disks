@@ -78,19 +78,32 @@ export function SystemStatusScreen({ apiClient }: SystemStatusScreenProps) {
   const loadScreenData = useCallback(() => loadSystemStatusScreenData(apiClient), [apiClient]);
   const { state, retry } = useScreenData(loadScreenData);
 
-  const body =
-    state.kind === 'loading' ? (
-      <SkeletonRows rowCount={SKELETON_ROW_COUNT} />
-    ) : state.kind === 'failed' ? (
+  /**
+   * The content area for the current state: skeleton rows while
+   * loading, the failure banner on failure, and the backup block plus
+   * the notifications table when ready (the sibling screens' pattern).
+   */
+  function renderContentArea() {
+    if (state.kind === 'loading') {
+      return <SkeletonRows rowCount={SKELETON_ROW_COUNT} />;
+    }
+
+    if (state.kind === 'failed') {
       // The loader maps every failure into its payload, so this branch
       // guards a future loader change that rejects again.
-      <FailureBanner
-        message={SYSTEM_STATUS_FAILURE_COPY.genericFailureMessage}
-        onRetry={retry}
-      />
-    ) : state.data.kind === 'failed' ? (
-      <FailureBanner message={state.data.message} onRetry={retry} />
-    ) : (
+      return (
+        <FailureBanner
+          message={SYSTEM_STATUS_FAILURE_COPY.genericFailureMessage}
+          onRetry={retry}
+        />
+      );
+    }
+
+    if (state.data.kind === 'failed') {
+      return <FailureBanner message={state.data.message} onRetry={retry} />;
+    }
+
+    return (
       <>
         {/* The «backup от <дата>» block above the table (ticket #68);
             the fragment keeps both sections as siblings of the VStack
@@ -102,6 +115,7 @@ export function SystemStatusScreen({ apiClient }: SystemStatusScreenProps) {
         />
       </>
     );
+  }
 
   return (
     <Layout
@@ -119,7 +133,7 @@ export function SystemStatusScreen({ apiClient }: SystemStatusScreenProps) {
           {/* One stack of sections: the «backup от <дата>» block above
               the notifications table (ticket #68). */}
           <VStack gap={4}>
-            {body}
+            {renderContentArea()}
           </VStack>
         </LayoutContent>
       }
