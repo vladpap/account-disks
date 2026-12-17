@@ -20,6 +20,7 @@ import { PhotoThumbnail } from '../../screens/photo-thumbnail.js';
 import { useScreenData } from '../../screens/screen-data.js';
 import { DataLoadError, SkeletonRows } from '../../screens/screen-data-views.js';
 import { ChangeLogEntryRow } from '../journal-entry.js';
+import { PhotoReplaceAction } from './photo-replace/photo-replace-action.js';
 import {
   fetchReceiptCardScreenData,
   parseReceiptIdParam,
@@ -256,6 +257,9 @@ export function ReceiptCardScreen({ apiClient }: ReceiptCardScreenProps) {
                 action affordances here — «Исправить» (#51),
                 «Удалить»/«Восстановить» (#52), «Заменить фото» (#56).
                 Issue #50 is read-only and leaves the slot empty. */}
+            {foundData !== null ? (
+              <PhotoReplaceAction apiClient={apiClient} card={foundData.card} onReplaced={retry} />
+            ) : null}
           </HStack>
         </LayoutHeader>
       }
