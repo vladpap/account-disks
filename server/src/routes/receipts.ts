@@ -311,7 +311,9 @@ function createCardWithPhotoRollback(
  * date range, handover date range — decision #5) and the whole-registry
  * «в наличии» counter (issue #26). Cards are newest first; soft-deleted
  * cards are hidden from participants and shown to administrators, marked
- * by their deletedAt stamp (decision #3).
+ * by their deletedAt stamp (decision #3). Every list item also carries the
+ * display author name resolved from the users directory (issue #71): the
+ * intake author, or the handover author for «свои носители» cards.
  *
  * GET /api/receipts/:id reads one card back. Soft-deleted cards are hidden
  * from participants and shown to administrators (decision #3).

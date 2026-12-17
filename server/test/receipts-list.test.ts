@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import type { ReceiptCard } from '../src/domain/receipts.js';
-import { receipts } from '../src/db/schema.js';
+import { receipts, users } from '../src/db/schema.js';
 import type { ReceiptListResponse } from '../src/routes/receipts.js';
 import {
   FIXTURE_TIMESTAMP,
@@ -80,12 +80,37 @@ function stampBusinessDates(
   harness.database.update(receipts).set(businessDates).where(eq(receipts.id, cardId)).run();
 }
 
+/** The second member the author-name tests act as for the handover. */
+const HANDOVER_MEMBER = { telegramUserId: 47110004, isAdmin: false };
+
+/**
+ * Overwrites a member's users-directory profile, bypassing the API. The
+ * directory is the source of the display author name (issue #71), so tests
+ * that need a distinctive profile stamp it directly, the same way
+ * stampBusinessDates stamps card dates.
+ *
+ * @param harness The harness whose database holds the member.
+ * @param telegramUserId The member whose profile to stamp.
+ * @param profile The firstName/username values to write.
+ */
+function stampDirectoryProfile(
+  harness: TestHarness,
+  telegramUserId: number,
+  profile: { firstName?: string; username?: string | null },
+): void {
+  harness.database.update(users).set(profile).where(eq(users.telegramUserId, telegramUserId)).run();
+}
+
 /**
  * Card list (issue #26): GET /api/receipts answers with the filtered card
  * list plus the «в наличии» counter. Visibility follows decision #3: softly
  * deleted cards are invisible to participants. The counter counts cards
  * «в наличии» — an intake with an intake date and no handover date — and
  * the projects they belong to; statuses come from dates, never stored.
+ *
+ * Every list item also carries the display author name (issue #71): the
+ * intake author, or the handover author for «свои носители» cards that are
+ * born handed over.
  */
 describe('receipt list (GET /api/receipts)', () => {
   it('answers with an empty list and a zero counter when there are no cards', async () => {
@@ -111,11 +136,99 @@ describe('receipt list (GET /api/receipts)', () => {
       const body = response.json() as ReceiptListResponse;
       // Newest first: the card recorded last leads the list.
       expect(body.receipts.map((card) => card.id)).toEqual([beta.id, alpha.id]);
-      // The list items are the cards plus their (null) delete stamp.
-      expect(body.receipts).toEqual([{ ...beta, deletedAt: null }, { ...alpha, deletedAt: null }]);
+      // The list items are the cards plus their (null) delete stamp and the
+      // display author name (issue #71); every stored field is preserved,
+      // so the response stays backward compatible.
+      expect(body.receipts).toEqual([
+        { ...beta, deletedAt: null, authorName: 'Test Member' },
+        { ...alpha, deletedAt: null, authorName: 'Test Member' },
+      ]);
       // Both cards are intakes «в наличии», spread over two projects.
       expect(body.counter).toEqual({ receiptsInStock: 2, projectsInStock: 2 });
     });
+  });
+
+  it('exposes the intake author display name on every card', async () => {
+    await withHarness(async (harness) => {
+      await recordIntake(harness, 'Альфа', 2);
+      // The harness seeds the member as firstName 'Test Member' without a
+      // username, so the plain firstName is the whole label.
+      const response = await harness.app.inject({ method: 'GET', url: '/api/receipts' });
+
+      expect(response.statusCode).toBe(200);
+      const body = response.json() as ReceiptListResponse;
+      expect(body.receipts).toHaveLength(1);
+      expect(body.receipts[0]?.authorName).toBe('Test Member');
+    });
+  });
+
+  it('formats the display name as firstName (@username) when the user has a username', async () => {
+    await withHarness(async (harness) => {
+      stampDirectoryProfile(harness, TEST_MEMBER.telegramUserId, { firstName: 'Nina', username: 'nina' });
+      await recordIntake(harness, 'Альфа', 1);
+
+      const response = await harness.app.inject({ method: 'GET', url: '/api/receipts' });
+
+      expect(response.statusCode).toBe(200);
+      const body = response.json() as ReceiptListResponse;
+      expect(body.receipts[0]?.authorName).toBe('Nina (@nina)');
+    });
+  });
+
+  it('shows the handover author on «свои носители» cards, which have no intake author', async () => {
+    await withHarness(async (harness) => {
+      // A distinctive profile proves the label resolves from the handover
+      // author: own-media cards are born handed over with intakeAuthorId null.
+      stampDirectoryProfile(harness, TEST_MEMBER.telegramUserId, { firstName: 'Oleg', username: 'oleg' });
+      const project = await recordIntake(harness, 'Альфа', 1);
+      const ownMediaResponse = await harness.app.inject({
+        method: 'POST',
+        url: '/api/receipts/own-media',
+        payload: buildOwnMediaForm({
+          projectId: project.projectId,
+          mediaTypeId: seededDiskTypeId(harness.database),
+          quantity: 1,
+        }),
+      });
+      expect(ownMediaResponse.statusCode).toBe(201);
+      const ownMediaCard = ownMediaResponse.json() as ReceiptCard;
+      expect(ownMediaCard.intakeAuthorId).toBeNull();
+
+      const response = await harness.app.inject({ method: 'GET', url: '/api/receipts' });
+
+      expect(response.statusCode).toBe(200);
+      const body = response.json() as ReceiptListResponse;
+      const ownMediaItem = body.receipts.find((card) => card.id === ownMediaCard.id);
+      expect(ownMediaItem?.authorName).toBe('Oleg (@oleg)');
+    });
+  });
+
+  it('keeps the intake author label after the card is handed over', async () => {
+    await withHarness(
+      async (harness) => {
+        // The intake is recorded by the default member; a second member with
+        // a distinctive profile performs the handover, so the label proves
+        // the card keeps its intake author instead of switching to the
+        // handover author.
+        const card = await recordIntake(harness, 'Альфа', 1);
+        stampDirectoryProfile(harness, HANDOVER_MEMBER.telegramUserId, { firstName: 'Handover Person' });
+
+        harness.setMember(HANDOVER_MEMBER);
+        const handoverResponse = await harness.app.inject({
+          method: 'POST',
+          url: `/api/receipts/${card.id}/handover`,
+          payload: {},
+        });
+        expect(handoverResponse.statusCode).toBe(200);
+
+        const response = await harness.app.inject({ method: 'GET', url: '/api/receipts' });
+
+        expect(response.statusCode).toBe(200);
+        const body = response.json() as ReceiptListResponse;
+        expect(body.receipts.find((item) => item.id === card.id)?.authorName).toBe('Test Member');
+      },
+      { switchableMembers: [HANDOVER_MEMBER] },
+    );
   });
 
   it('filters the list by project', async () => {
