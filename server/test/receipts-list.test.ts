@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import type { ReceiptCard } from '../src/domain/receipts.js';
 import { receipts } from '../src/db/schema.js';
+import type { ReceiptListResponse } from '../src/routes/receipts.js';
 import {
   FIXTURE_TIMESTAMP,
   buildIntakeForm,
@@ -69,14 +70,14 @@ async function recordIntakeToProject(harness: TestHarness, projectId: number, qu
  *
  * @param harness The harness whose database holds the card.
  * @param cardId The card to stamp.
- * @param dates The intake/handover dates to write; null clears a date.
+ * @param businessDates The intake/handover dates to write; null clears a date.
  */
 function stampBusinessDates(
   harness: TestHarness,
   cardId: number,
-  dates: { intakeDate?: string | null; handoverDate?: string | null },
+  businessDates: { intakeDate?: string | null; handoverDate?: string | null },
 ): void {
-  harness.database.update(receipts).set(dates).where(eq(receipts.id, cardId)).run();
+  harness.database.update(receipts).set(businessDates).where(eq(receipts.id, cardId)).run();
 }
 
 /**
@@ -107,7 +108,7 @@ describe('receipt list (GET /api/receipts)', () => {
       const response = await harness.app.inject({ method: 'GET', url: '/api/receipts' });
 
       expect(response.statusCode).toBe(200);
-      const body = response.json() as { receipts: ReceiptCard[]; counter: { receiptsInStock: number; projectsInStock: number } };
+      const body = response.json() as ReceiptListResponse;
       // Newest first: the card recorded last leads the list.
       expect(body.receipts.map((card) => card.id)).toEqual([beta.id, alpha.id]);
       // The list items are the cards plus their (null) delete stamp.
@@ -128,7 +129,7 @@ describe('receipt list (GET /api/receipts)', () => {
       });
 
       expect(response.statusCode).toBe(200);
-      const body = response.json() as { receipts: ReceiptCard[] };
+      const body = response.json() as ReceiptListResponse;
       expect(body.receipts.map((card) => card.id)).toEqual([alpha.id]);
     });
   });
@@ -145,14 +146,14 @@ describe('receipt list (GET /api/receipts)', () => {
         url: '/api/receipts?intakeDateFrom=2026-12-05&intakeDateTo=2026-12-12',
       });
       expect(inRange.statusCode).toBe(200);
-      expect((inRange.json() as { receipts: ReceiptCard[] }).receipts.map((card) => card.id)).toEqual([beta.id]);
+      expect((inRange.json() as ReceiptListResponse).receipts.map((card) => card.id)).toEqual([beta.id]);
 
       // Both ends of the range are inclusive.
       const edgeToEdge = await harness.app.inject({
         method: 'GET',
         url: '/api/receipts?intakeDateFrom=2026-12-01&intakeDateTo=2026-12-10',
       });
-      expect((edgeToEdge.json() as { receipts: ReceiptCard[] }).receipts.map((card) => card.id)).toEqual([beta.id, alpha.id]);
+      expect((edgeToEdge.json() as ReceiptListResponse).receipts.map((card) => card.id)).toEqual([beta.id, alpha.id]);
     });
   });
 
@@ -177,7 +178,7 @@ describe('receipt list (GET /api/receipts)', () => {
         url: '/api/receipts?intakeDateFrom=2000-01-01&intakeDateTo=2100-01-01',
       });
 
-      expect((response.json() as { receipts: ReceiptCard[] }).receipts.map((card) => card.id)).toEqual([alpha.id]);
+      expect((response.json() as ReceiptListResponse).receipts.map((card) => card.id)).toEqual([alpha.id]);
     });
   });
 
@@ -192,7 +193,7 @@ describe('receipt list (GET /api/receipts)', () => {
         method: 'GET',
         url: '/api/receipts?handoverDateFrom=2026-12-01&handoverDateTo=2026-12-31',
       });
-      expect((inRange.json() as { receipts: ReceiptCard[] }).receipts.map((card) => card.id)).toEqual([beta.id]);
+      expect((inRange.json() as ReceiptListResponse).receipts.map((card) => card.id)).toEqual([beta.id]);
 
       // A card without a handover date drops out of the range, as does a
       // range that ends before the handover.
@@ -200,14 +201,15 @@ describe('receipt list (GET /api/receipts)', () => {
         method: 'GET',
         url: '/api/receipts?handoverDateFrom=2026-12-01&handoverDateTo=2026-12-14',
       });
-      expect((beforeHandover.json() as { receipts: ReceiptCard[] }).receipts).toEqual([]);
+      expect((beforeHandover.json() as ReceiptListResponse).receipts).toEqual([]);
     });
   });
 
   it('combines the project filter with a date range', async () => {
     await withHarness(async (harness) => {
-      // Two cards of project «Альфа» around the range, one card of «Бета»
-      // inside it: only the AND of project and range survives.
+      // Two cards of project «Альфа» — one before the range (alpha), one
+      // inside it (beta) — and one card of «Бета» inside the range (gamma):
+      // only the AND of project and range survives.
       const alpha = await recordIntake(harness, 'Альфа', 2);
       const beta = await recordIntakeToProject(harness, alpha.projectId, 1);
       const gamma = await recordIntake(harness, 'Бета', 1);
@@ -219,15 +221,16 @@ describe('receipt list (GET /api/receipts)', () => {
         method: 'GET',
         url: `/api/receipts?projectId=${alpha.projectId}&intakeDateFrom=2026-12-05&intakeDateTo=2026-12-15`,
       });
-      expect((combined.json() as { receipts: ReceiptCard[] }).receipts.map((card) => card.id)).toEqual([beta.id]);
+      expect((combined.json() as ReceiptListResponse).receipts.map((card) => card.id)).toEqual([beta.id]);
 
-      // The project filter alone would still match alpha and beta, and the
-      // range alone would match beta and gamma; together they match none.
-      const emptyCombination = await harness.app.inject({
+      // A range that contains gamma (in range, wrong project) but excludes
+      // alpha and beta (right project, out of range) proves the AND: neither
+      // filter alone would answer empty here.
+      const crossFilter = await harness.app.inject({
         method: 'GET',
-        url: `/api/receipts?projectId=${alpha.projectId}&intakeDateFrom=2026-12-20&intakeDateTo=2026-12-31`,
+        url: `/api/receipts?projectId=${alpha.projectId}&intakeDateFrom=2026-12-04&intakeDateTo=2026-12-06`,
       });
-      expect((emptyCombination.json() as { receipts: ReceiptCard[] }).receipts).toEqual([]);
+      expect((crossFilter.json() as ReceiptListResponse).receipts).toEqual([]);
     });
   });
 
@@ -247,10 +250,7 @@ describe('receipt list (GET /api/receipts)', () => {
       const response = await harness.app.inject({ method: 'GET', url: '/api/receipts' });
 
       expect(response.statusCode).toBe(200);
-      const body = response.json() as {
-        receipts: ReceiptCard[];
-        counter: { receiptsInStock: number; projectsInStock: number };
-      };
+      const body = response.json() as ReceiptListResponse;
       expect(body.receipts.map((card) => card.id)).toEqual([alpha.id]);
       // The deleted card is «удалён», not «в наличии»: the counter drops it.
       expect(body.counter).toEqual({ receiptsInStock: 1, projectsInStock: 1 });
@@ -272,10 +272,7 @@ describe('receipt list (GET /api/receipts)', () => {
         const response = await harness.app.inject({ method: 'GET', url: '/api/receipts' });
 
         expect(response.statusCode).toBe(200);
-        const body = response.json() as {
-          receipts: Array<ReceiptCard & { deletedAt: string | null }>;
-          counter: { receiptsInStock: number; projectsInStock: number };
-        };
+        const body = response.json() as ReceiptListResponse;
         expect(body.receipts.map((card) => card.id)).toEqual([beta.id, alpha.id]);
         // The deleted card carries its mark; the live one does not.
         expect(body.receipts.find((card) => card.id === beta.id)?.deletedAt).toBe(FIXTURE_TIMESTAMP);
@@ -312,10 +309,7 @@ describe('receipt list (GET /api/receipts)', () => {
 
       const response = await harness.app.inject({ method: 'GET', url: '/api/receipts' });
 
-      const body = response.json() as {
-        receipts: ReceiptCard[];
-        counter: { receiptsInStock: number; projectsInStock: number };
-      };
+      const body = response.json() as ReceiptListResponse;
       // The list shows every card; the counter only «в наличии» ones:
       // alpha and delta (beta is handed over, gamma is own media).
       expect(body.receipts).toHaveLength(4);
@@ -330,7 +324,7 @@ describe('receipt list (GET /api/receipts)', () => {
 
       const response = await harness.app.inject({ method: 'GET', url: '/api/receipts' });
 
-      const body = response.json() as { counter: { receiptsInStock: number; projectsInStock: number } };
+      const body = response.json() as ReceiptListResponse;
       expect(body.counter).toEqual({ receiptsInStock: 2, projectsInStock: 1 });
     });
   });
@@ -345,10 +339,7 @@ describe('receipt list (GET /api/receipts)', () => {
         url: `/api/receipts?projectId=${alpha.projectId}`,
       });
 
-      const body = response.json() as {
-        receipts: ReceiptCard[];
-        counter: { receiptsInStock: number; projectsInStock: number };
-      };
+      const body = response.json() as ReceiptListResponse;
       expect(body.receipts.map((card) => card.id)).toEqual([alpha.id]);
       // The counter is the main screen's summary (decision #5): it always
       // describes the whole registry, never the filtered list.
