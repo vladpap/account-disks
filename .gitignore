@@ -3,6 +3,10 @@ node_modules/
 dist/
 coverage/
 
+# pnpm content-addressable store used inside the project when hardlinks
+# across volumes are unavailable; a build artifact, never source.
+.pnpm-store/
+
 # SQLite database files (WAL mode produces -wal and -shm companions)
 *.db
 *.db-shm
