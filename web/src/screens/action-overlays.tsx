@@ -1,16 +1,15 @@
 import { useState, type CSSProperties } from 'react';
 import { useLocation } from 'react-router-dom';
 import { VStack } from '@astryxdesign/core/Layout';
-import { BottomSheet } from '@astryxdesign/core/BottomSheet';
 import { Button } from '@astryxdesign/core/Button';
-import { Heading, Text } from '@astryxdesign/core/Text';
 import type { ApiClient } from '../api/api-client.js';
 import { IntakeSheet } from '../intake/intake-sheet.js';
 import { parseProjectIdFromPath } from '../intake/current-project.js';
+import { OwnMediaSheet } from '../own-media/own-media-sheet.js';
 
 /**
- * Action overlays of the mini app frame (issues #40 and #45, spec #19
- * variant B).
+ * Action overlays of the mini app frame (issues #40, #45 and #46, spec
+ * #19 variant B).
  *
  * Variant B has no bottom tab bar: the floating ACTION PANEL with the
  * two buttons «Поступление» and «Свои носители» (решение #4) opens the
@@ -21,11 +20,12 @@ import { parseProjectIdFromPath } from '../intake/current-project.js';
  *
  * The intake sheet is the real form now (ticket #45): purpose="form" +
  * height="tall" per the frame's documented setup, pre-filled with the
- * open project when the route is /project/:id (story 16). The
- * own-media sheet keeps its placeholder until ticket #46 fills it the
- * same way. Astryx has no FAB component, so the panel is a Button stack
- * with elevation, pinned to the bottom-right corner with token offsets
- * (docs layout).
+ * open project when the route is /project/:id (story 16). The own-media
+ * sheet is the real short form too (ticket #46, story 24): same
+ * purpose="form" + height="tall" setup, existing projects only, the
+ * card born «отдан заказчику». Astryx has no FAB component, so the
+ * panel is a Button stack with elevation, pinned to the bottom-right
+ * corner with token offsets (docs layout).
  */
 
 /** The action sheets the floating panel opens. */
@@ -39,9 +39,6 @@ const overlayStyles: Record<string, CSSProperties> = {
     right: 'var(--spacing-4)',
   },
 };
-
-/** The placeholder copy of the own-media sheet until ticket #46. */
-const FORM_COMING_DESCRIPTION = 'Форма появится в следующей версии приложения.';
 
 /** Props of the action overlays. */
 export interface ActionOverlaysProps {
@@ -100,17 +97,12 @@ export function ActionOverlays({ apiClient }: ActionOverlaysProps) {
         onOpenChange={onOpenChangeFor('intake')}
         currentProjectId={currentProjectId}
       />
-      <BottomSheet
+      <OwnMediaSheet
+        apiClient={apiClient}
         isOpen={openSheet === 'own-media'}
         onOpenChange={onOpenChangeFor('own-media')}
-        label="Свои носители"
-        padding={4}
-      >
-        <VStack gap={3}>
-          <Heading level={2}>Свои носители</Heading>
-          <Text color="secondary">{FORM_COMING_DESCRIPTION}</Text>
-        </VStack>
-      </BottomSheet>
+        currentProjectId={currentProjectId}
+      />
     </>
   );
 }

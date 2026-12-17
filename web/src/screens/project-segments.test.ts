@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   filterProjectsBySegment,
+  filterReceiptsBySegment,
   isReceiptHandedOver,
   isReceiptInStock,
 } from './project-segments.js';
@@ -39,6 +40,7 @@ function makeReceipt(overrides: Partial<ReceiptListItem> = {}): ReceiptListItem 
     photoPath: null,
     createdAt: '2026-12-01T10:00:00.000Z',
     deletedAt: null,
+    authorName: 'Автор Поступлений (@author)',
     ...overrides,
   };
 }
@@ -140,5 +142,46 @@ describe('filterProjectsBySegment', () => {
   it('returns no projects when there are no cards at all', () => {
     expect(filterProjectsBySegment([PROJECT_A, PROJECT_B], [], 'in-stock')).toEqual([]);
     expect(filterProjectsBySegment([PROJECT_A, PROJECT_B], [], 'handed-over')).toEqual([]);
+  });
+});
+describe('filterReceiptsBySegment', () => {
+  // The same segment works INSIDE the project (ticket #43, story 14):
+  // the derivations are the ones filterProjectsBySegment applies
+  // project-wide, now per card of the open project.
+
+  it('keeps only the cards in the segment, in the server order (newest first)', () => {
+    const inStockCard = makeReceipt({ id: 1 });
+    const handedOverCard = makeReceipt({ id: 2, handoverDate: '2026-12-10' });
+    const receipts = [inStockCard, handedOverCard];
+
+    expect(filterReceiptsBySegment(receipts, 'in-stock')).toEqual([inStockCard]);
+    expect(filterReceiptsBySegment(receipts, 'handed-over')).toEqual([handedOverCard]);
+  });
+
+  it('lets own_media cards appear in «Отдан заказчику» only', () => {
+    const ownMediaCard = makeReceipt({
+      id: 3,
+      kind: 'own_media',
+      intakeDate: null,
+      intakeAuthorId: null,
+      handoverDate: '2026-12-10',
+    });
+
+    expect(filterReceiptsBySegment([ownMediaCard], 'in-stock')).toEqual([]);
+    expect(filterReceiptsBySegment([ownMediaCard], 'handed-over')).toEqual([ownMediaCard]);
+  });
+
+  it('drops soft-deleted cards, which only administrators ever see', () => {
+    // Consistent with filterProjectsBySegment and the counter: a
+    // deleted card must not leak into the project's segment view.
+    const deletedCard = makeReceipt({ id: 4, deletedAt: '2026-12-05T09:00:00.000Z' });
+
+    expect(filterReceiptsBySegment([deletedCard], 'in-stock')).toEqual([]);
+    expect(filterReceiptsBySegment([deletedCard], 'handed-over')).toEqual([]);
+  });
+
+  it('returns an empty list when there are no cards at all', () => {
+    expect(filterReceiptsBySegment([], 'in-stock')).toEqual([]);
+    expect(filterReceiptsBySegment([], 'handed-over')).toEqual([]);
   });
 });

@@ -41,7 +41,7 @@ export function AppShell({ apiClient }: AppShellProps) {
     <BrowserRouter>
       <Routes>
         <Route path="/" element={<MainScreen apiClient={apiClient} />} />
-        <Route path="/project/:projectId" element={<ProjectScreen />} />
+        <Route path="/project/:projectId" element={<ProjectScreen apiClient={apiClient} />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
       <ActionOverlays apiClient={apiClient} />

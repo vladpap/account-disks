@@ -1,6 +1,7 @@
 /**
- * The «В наличии / Отдан заказчику» segment of the main screen
- * (ticket #41, spec #19).
+ * The «В наличии / Отдан заказчику» segment (tickets #41 and #43,
+ * spec #19): the main screen's project list and the project screen's
+ * card list.
  *
  * Statuses are derived from dates, never stored (docs/data-model.md):
  * the server has no segment filter by design, so the client derives
@@ -90,4 +91,28 @@ export function filterProjectsBySegment(
     }
   }
   return projects.filter((project) => projectIdsQualifying.has(project.id));
+}
+
+/**
+ * Filters one project's card list down to the cards in the current
+ * segment (ticket #43, story 14 — the segment works inside the
+ * project too). The derivations are the same ones
+ * filterProjectsBySegment applies project-wide; deleted cards never
+ * show, matching the project-level rule and the counter.
+ *
+ * @param receipts The project's cards (GET /api/receipts?projectId=…,
+ *   newest first).
+ * @param segment The selected segment value.
+ * @returns The cards in the segment, keeping the server order.
+ */
+export function filterReceiptsBySegment(
+  receipts: ReceiptListItem[],
+  segment: SegmentValue,
+): ReceiptListItem[] {
+  return receipts.filter((receipt) => {
+    if (receipt.deletedAt !== null) {
+      return false; // Deleted cards never show in any segment.
+    }
+    return segment === 'in-stock' ? isReceiptInStock(receipt) : isReceiptHandedOver(receipt);
+  });
 }
