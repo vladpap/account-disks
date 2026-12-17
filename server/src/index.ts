@@ -85,6 +85,12 @@ const logger = createAppLogger();
 
 const databasePath = process.env.DATABASE_PATH ?? DEFAULT_DATABASE_PATH;
 
+// The data directory (ticket #68): the parent of the SQLite file, so
+// the backup job's marker file (last-backup.txt) lives beside the
+// database under the same data/ default. The system-status endpoint
+// reads the mark from it (domain/backup-mark.ts pins the convention).
+const dataDirectory = path.dirname(databasePath);
+
 const { database, close: closeDatabase } = openDatabase(databasePath);
 
 // One grammY Bot instance for the whole process (ADR 0001), strictly a
@@ -126,6 +132,7 @@ const app = buildApp({
   database,
   memberResolver,
   photoStorageDirectory: process.env.PHOTO_STORAGE_DIR ?? DEFAULT_PHOTO_STORAGE_DIR,
+  dataDirectory,
   telegramClient,
   clock: systemClock,
   logger,

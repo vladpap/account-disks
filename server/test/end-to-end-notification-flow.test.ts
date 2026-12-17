@@ -435,6 +435,9 @@ describe('end-to-end notification flow (issue #38)', () => {
         database: opened.database,
         memberResolver: () => TEST_MEMBER,
         photoStorageDirectory,
+        // The data directory production resolves as path.dirname of
+        // the database path (ticket #68).
+        dataDirectory: path.dirname(databasePath),
         telegramClient: client,
         clock: FIXED_CLOCK,
         logger: silentLogger,

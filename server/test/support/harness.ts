@@ -119,6 +119,14 @@ export interface TestHarness {
   /** Path to the temporary SQLite file backing this harness. */
   databasePath: string;
   /**
+   * The data directory the application reads and writes beside the
+   * database (ticket #68): the temporary directory itself, the same
+   * position production gives the data directory (path.dirname of the
+   * database path). Tests write the backup marker file here. Removed
+   * together with the temp directory.
+   */
+  dataDirectory: string;
+  /**
    * Root directory the `photos/` tree lives under for this harness; tests
    * inspect uploaded files here. Removed together with the temp directory.
    */
@@ -191,6 +199,10 @@ export function createTestHarness(options: TestHarnessOptions = {}): TestHarness
   const temporaryDirectory = mkdtempSync(path.join(tmpdir(), TEMPORARY_DIRECTORY_PREFIX));
   const databasePath = path.join(temporaryDirectory, 'test.db');
   const photoDirectory = path.join(temporaryDirectory, 'photo-storage');
+  // The data directory of ticket #68: derived the same way production
+  // resolves it (path.dirname of the database path), so the harness
+  // places the backup marker file exactly where the endpoint reads it.
+  const dataDirectory = path.dirname(databasePath);
   const { database, close: closeDatabase } = openDatabase(databasePath);
 
   // Issue #34: when a resolver factory is supplied, the application runs the
@@ -224,6 +236,7 @@ export function createTestHarness(options: TestHarnessOptions = {}): TestHarness
     database,
     memberResolver,
     photoStorageDirectory: photoDirectory,
+    dataDirectory,
     telegramClient,
     clock,
     logger,
@@ -235,6 +248,7 @@ export function createTestHarness(options: TestHarnessOptions = {}): TestHarness
     app,
     database,
     databasePath,
+    dataDirectory,
     photoDirectory,
     telegramClient,
     clock,

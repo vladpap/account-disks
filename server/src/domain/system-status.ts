@@ -20,9 +20,10 @@ import { mediaTypes, outbox, projects, receipts, type OutboxEvent } from '../db/
  * convention every other list endpoint follows.
  *
  * This module is read-only like domain/change-log.ts: the sender owns
- * every write to the outbox. Ticket #68 will extend the system-status
- * surface with the backup-mark read; this module stays the domain read
- * of the notification slice only.
+ * every write to the outbox. Ticket #68 extended the system-status
+ * surface with the backup-mark read — a file read, so it landed as the
+ * sibling module domain/backup-mark.ts; this module stays the domain
+ * read of the notification slice only.
  */
 
 /**
