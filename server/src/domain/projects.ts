@@ -5,27 +5,30 @@ import { projects } from '../db/schema.js';
 import { normalizeProjectName } from './project-names.js';
 
 /**
- * Project resolution for intake (issue #24, spec #17 «Проекты»).
+ * Project resolution for card operations (issues #24–25, spec #17 «Проекты»).
  *
- * A receipt names its project in one of two ways: an existing project by id,
- * or a new project by name. The name is normalized (decision #7) before the
- * uniqueness check, so a name that duplicates an existing project after
- * normalization is rejected and the client must pick the existing project
- * instead. Resolution runs inside the intake transaction, so the check and
- * the insert cannot interleave with another request.
+ * A card references its project in one of two ways: an existing project by
+ * id, or — for intake cards only — a new project by name. The name is
+ * normalized (decision #7) before the uniqueness check, so a name that
+ * duplicates an existing project after normalization is rejected and the
+ * client must pick the existing project instead. «Свои носители» (own
+ * media) reference an existing project only and never create one on the
+ * spot (issue #25). Resolution runs inside the creating transaction, so
+ * the check and the insert cannot interleave with another request.
  */
 
-/** How the intake form references the receipt's project. */
-export type IntakeProjectSelector =
+/** How a card form references the card's project. */
+export type ProjectSelector =
   | { kind: 'existing'; projectId: number }
   | { kind: 'new'; projectName: string };
 
 /**
- * Resolves the project an intake card belongs to, creating it when the form
- * referenced a new project name.
+ * Resolves the project a receipt card belongs to, creating it when the
+ * intake form referenced a new project name.
  *
  * @param database The transaction scope to work in.
- * @param selector How the intake form referenced the project.
+ * @param selector How the card form referenced the project; own-media
+ *   operations pass the existing variant only.
  * @param authorTelegramId The authenticated member the project is attributed to.
  * @param createdAtUtc UTC ISO 8601 timestamp for a newly created project.
  * @returns The project id.
@@ -34,9 +37,9 @@ export type IntakeProjectSelector =
  *   409 "duplicate_project_name" when the name duplicates an existing
  *   project after normalization.
  */
-export function resolveIntakeProjectId(
+export function resolveProjectId(
   database: TransactionScope,
-  selector: IntakeProjectSelector,
+  selector: ProjectSelector,
   authorTelegramId: number,
   createdAtUtc: string,
 ): number {

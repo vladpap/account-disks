@@ -3,7 +3,13 @@ import { z } from 'zod';
 import { requireAuthenticatedMember, requireMember } from '../auth/middleware.js';
 import type { AppDatabase } from '../db/client.js';
 import { HttpError } from '../errors.js';
-import { createIntakeReceipt, createOwnMediaReceipt, getReceiptById, handOverReceipt } from '../domain/receipts.js';
+import {
+  createIntakeReceipt,
+  createOwnMediaReceipt,
+  getReceiptById,
+  handOverReceipt,
+  type ReceiptCard,
+} from '../domain/receipts.js';
 import { todayInMoscow } from '../domain/dates.js';
 import {
   MAX_PHOTO_BYTES,
@@ -12,7 +18,7 @@ import {
   removePhotoFile,
   savePhotoFile,
 } from '../domain/photos.js';
-import type { IntakeProjectSelector } from '../domain/projects.js';
+import type { ProjectSelector } from '../domain/projects.js';
 
 /**
  * The receipt routes (issues #24–25): POST /api/receipts records an intake
@@ -157,7 +163,7 @@ async function collectCardMultipartForm(request: FastifyRequest): Promise<CardMu
  * @returns The selector for the receipt domain operation.
  * @throws If neither field is present (unreachable after the zod refine).
  */
-function toIntakeProjectSelector(form: ValidatedIntakeForm): IntakeProjectSelector {
+function toIntakeProjectSelector(form: ValidatedIntakeForm): ProjectSelector {
   if (form.projectId !== undefined) {
     return { kind: 'existing', projectId: form.projectId };
   }
@@ -165,6 +171,69 @@ function toIntakeProjectSelector(form: ValidatedIntakeForm): IntakeProjectSelect
     return { kind: 'new', projectName: form.projectName };
   }
   throw new HttpError(400, 'validation_failed', 'Provide exactly one of projectId or projectName');
+}
+
+/**
+ * Validates photo bytes by file signature and stores them under the
+ * month/uuid rule (docs/data-model.md).
+ *
+ * @param storageDirectory Root directory the `photos/` tree lives under.
+ * @param businessDate The card's business date ('YYYY-MM-DD', Europe/Moscow);
+ *   its year-month selects the folder.
+ * @param photoBytes The uploaded photo bytes.
+ * @returns The relative path the photo was stored under.
+ * @throws HttpError 400 "photo_unsupported_type" when the bytes are neither
+ *   jpeg nor png; the underlying fs error when the write fails.
+ */
+function storeValidatedPhoto(
+  storageDirectory: string,
+  businessDate: string,
+  photoBytes: Buffer,
+): string {
+  const imageFormat = detectImageFormat(photoBytes);
+  if (imageFormat === null) {
+    throw new HttpError(400, 'photo_unsupported_type', 'Photo must be a jpeg or png image');
+  }
+  const relativePath = buildPhotoRelativePath(businessDate, imageFormat);
+  savePhotoFile(storageDirectory, relativePath, photoBytes);
+  return relativePath;
+}
+
+/**
+ * Runs a card-creation operation and rolls the stored photo back when it
+ * fails.
+ *
+ * The photo hits the disk before the transaction because the transaction
+ * stores its relative path. When the transaction is rejected, the file is
+ * removed so the rejected card leaves no orphan behind; the cleanup is
+ * best-effort — a failing removal must not mask the original error, since
+ * an orphan file is recoverable and a hidden cause is not.
+ *
+ * @param storageDirectory Root directory the `photos/` tree lives under.
+ * @param photoPath The relative path of the stored photo, or null when the
+ *   form carried none.
+ * @param createCard Runs the domain operation that writes the card.
+ * @returns The created card.
+ * @throws Whatever the domain operation throws, after removing the photo
+ *   file when possible.
+ */
+function createCardWithPhotoRollback(
+  storageDirectory: string,
+  photoPath: string | null,
+  createCard: () => ReceiptCard,
+): ReceiptCard {
+  try {
+    return createCard();
+  } catch (error) {
+    if (photoPath !== null) {
+      try {
+        removePhotoFile(storageDirectory, photoPath);
+      } catch {
+        // Intentionally swallowed; see the docstring above.
+      }
+    }
+    throw error;
+  }
 }
 
 /**
@@ -213,19 +282,14 @@ export function registerReceiptRoutes(
     if (photoBytes === null) {
       throw new HttpError(400, 'photo_required', 'A photo is required at intake');
     }
-    const photoFormat = detectImageFormat(photoBytes);
-    if (photoFormat === null) {
-      throw new HttpError(400, 'photo_unsupported_type', 'Photo must be a jpeg or png image');
-    }
 
     // One «now» per request: the business date stamps the card and selects
     // the photo's year-month folder.
     const intakeDate = todayInMoscow();
-    const photoPath = buildPhotoRelativePath(intakeDate, photoFormat);
-    savePhotoFile(photoStorageDirectory, photoPath, photoBytes);
+    const photoPath = storeValidatedPhoto(photoStorageDirectory, intakeDate, photoBytes);
 
-    try {
-      const card = createIntakeReceipt(database, {
+    const card = createCardWithPhotoRollback(photoStorageDirectory, photoPath, () =>
+      createIntakeReceipt(database, {
         project: toIntakeProjectSelector(form),
         mediaTypeId: form.mediaTypeId,
         quantity: form.quantity,
@@ -234,20 +298,9 @@ export function registerReceiptRoutes(
         intakeDate,
         photoPath,
         author: requireAuthenticatedMember(request),
-      });
-      return reply.status(201).send(card);
-    } catch (error) {
-      // The transaction failed after the photo hit the disk: roll the file
-      // back so a rejected intake leaves no orphan behind. Cleanup is
-      // best-effort — a failing removal must not mask the original error;
-      // an orphan file is recoverable, a hidden cause is not.
-      try {
-        removePhotoFile(photoStorageDirectory, photoPath);
-      } catch {
-        // Intentionally swallowed; see the comment above.
-      }
-      throw error;
-    }
+      }),
+    );
+    return reply.status(201).send(card);
   });
 
   app.get('/api/receipts/:id', { preHandler: requireMember }, async (request, reply) => {
@@ -294,18 +347,11 @@ export function registerReceiptRoutes(
 
     // The photo is optional for own media (decision #7): when absent the
     // card stores no photo path.
-    let photoPath: string | null = null;
-    if (photoBytes !== null) {
-      const photoFormat = detectImageFormat(photoBytes);
-      if (photoFormat === null) {
-        throw new HttpError(400, 'photo_unsupported_type', 'Photo must be a jpeg or png image');
-      }
-      photoPath = buildPhotoRelativePath(handoverDate, photoFormat);
-      savePhotoFile(photoStorageDirectory, photoPath, photoBytes);
-    }
+    const photoPath =
+      photoBytes === null ? null : storeValidatedPhoto(photoStorageDirectory, handoverDate, photoBytes);
 
-    try {
-      const card = createOwnMediaReceipt(database, {
+    const card = createCardWithPhotoRollback(photoStorageDirectory, photoPath, () =>
+      createOwnMediaReceipt(database, {
         mediaTypeId: form.mediaTypeId,
         quantity: form.quantity,
         projectId: form.projectId,
@@ -313,20 +359,8 @@ export function registerReceiptRoutes(
         handoverDate,
         photoPath,
         author: requireAuthenticatedMember(request),
-      });
-      return reply.status(201).send(card);
-    } catch (error) {
-      // The transaction failed after the photo hit the disk: roll the file
-      // back so a rejected card leaves no orphan behind — the same cleanup
-      // rule as the intake route.
-      if (photoPath !== null) {
-        try {
-          removePhotoFile(photoStorageDirectory, photoPath);
-        } catch {
-          // Intentionally swallowed; see the intake route.
-        }
-      }
-      throw error;
-    }
+      }),
+    );
+    return reply.status(201).send(card);
   });
 }

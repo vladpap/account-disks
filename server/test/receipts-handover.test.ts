@@ -3,7 +3,14 @@ import { eq } from 'drizzle-orm';
 import { todayInMoscow } from '../src/domain/dates.js';
 import type { ReceiptCard } from '../src/domain/receipts.js';
 import { changeLog, outbox, receipts } from '../src/db/schema.js';
-import { FIXTURE_TIMESTAMP, buildIntakeForm, seededDiskTypeId } from './support/fixtures.js';
+import {
+  FIXTURE_TIMESTAMP,
+  buildIntakeForm,
+  buildOwnMediaForm,
+  seededDiskTypeId,
+  seedFixtureUser,
+  seedProject,
+} from './support/fixtures.js';
 import { TEST_MEMBER, withHarness, type TestHarness } from './support/harness.js';
 
 /**
@@ -76,7 +83,7 @@ describe('receipt handover (POST /api/receipts/:id/handover)', () => {
       expect(receiptRows[0]!.handoverAuthorId).toBe(TEST_MEMBER.telegramUserId);
       expect(receiptRows[0]!.handoverNote).toBe('забрали со съёмки');
 
-      // Exactly one «handed_over» journal entry next to the intake's «created».
+      // Exactly one «handed_over» change-log entry next to the intake's «created».
       const logRows = harness.database
         .select()
         .from(changeLog)
@@ -124,7 +131,7 @@ describe('receipt handover (POST /api/receipts/:id/handover)', () => {
       const body = secondResponse.json() as { error: { code: string } };
       expect(body.error.code).toBe('handover_already_marked');
 
-      // The rejected attempt wrote nothing: one handover journal entry and
+      // The rejected attempt wrote nothing: one handover change-log entry and
       // one handover outbox row, and the card still carries the first note.
       const logRows = harness.database
         .select()
@@ -241,6 +248,63 @@ describe('receipt handover (POST /api/receipts/:id/handover)', () => {
       expect(response.statusCode).toBe(404);
       const body = response.json() as { error: { code: string } };
       expect(body.error.code).toBe('receipt_not_found');
+    });
+  });
+
+  it('rejects a handover on an own-media card whose handover date was cleared', async () => {
+    await withHarness(async (harness) => {
+      seedFixtureUser(harness.database);
+      const existingProjectId = seedProject(harness.database, 'Альфа');
+
+      // Create an own-media card, then clear its handover date directly in
+      // the database: the anomalous state is unreachable through the API
+      // (own media is born handed over), but the domain must still refuse
+      // the handover — «отдача» closes only «в наличии» intake cards
+      // (glossary), and the outbox UNIQUE backstop does not fire here
+      // because own media carries the own_media_handed_over event.
+      const form = buildOwnMediaForm({
+        projectId: existingProjectId,
+        mediaTypeId: seededDiskTypeId(harness.database),
+        quantity: 1,
+        photo: null,
+      });
+      const createResponse = await harness.app.inject({
+        method: 'POST',
+        url: '/api/receipts/own-media',
+        payload: form,
+      });
+      expect(createResponse.statusCode).toBe(201);
+      const card = createResponse.json() as ReceiptCard;
+
+      harness.database
+        .update(receipts)
+        .set({ handoverDate: null, handoverAuthorId: null, handoverNote: null })
+        .where(eq(receipts.id, card.id))
+        .run();
+
+      const response = await harness.app.inject({
+        method: 'POST',
+        url: `/api/receipts/${card.id}/handover`,
+        payload: {},
+      });
+
+      expect(response.statusCode).toBe(409);
+      const body = response.json() as { error: { code: string } };
+      expect(body.error.code).toBe('handover_not_allowed');
+
+      // The rejected handover wrote nothing.
+      const logRows = harness.database
+        .select()
+        .from(changeLog)
+        .where(eq(changeLog.receiptId, card.id))
+        .all();
+      expect(logRows.filter((row) => row.action === 'handed_over')).toHaveLength(0);
+      const outboxRows = harness.database
+        .select()
+        .from(outbox)
+        .where(eq(outbox.receiptId, card.id))
+        .all();
+      expect(outboxRows.filter((row) => row.event === 'handed_over')).toHaveLength(0);
     });
   });
 

@@ -79,7 +79,7 @@ describe('own media (POST /api/receipts/own-media)', () => {
       expect(receiptRows[0]!.intakeDate).toBeNull();
       expect(receiptRows[0]!.naming).toBeNull();
 
-      // Exactly one «created» journal entry, attributed to the member.
+      // Exactly one «created» change-log entry, attributed to the member.
       const logRows = harness.database
         .select()
         .from(changeLog)

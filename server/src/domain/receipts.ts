@@ -2,8 +2,16 @@ import { eq } from 'drizzle-orm';
 import type { Member } from '../auth/member.js';
 import type { AppDatabase, TransactionScope } from '../db/client.js';
 import { HttpError } from '../errors.js';
-import { changeLog, mediaTypes, outbox, receipts, type ReceiptKind } from '../db/schema.js';
-import { resolveIntakeProjectId, type IntakeProjectSelector } from './projects.js';
+import {
+  changeLog,
+  mediaTypes,
+  outbox,
+  receipts,
+  type ChangeLogAction,
+  type OutboxEvent,
+  type ReceiptKind,
+} from '../db/schema.js';
+import { resolveProjectId, type ProjectSelector } from './projects.js';
 
 /**
  * Receipt domain operations (issues #24–25, spec #17 «Операции над карточками»).
@@ -53,7 +61,7 @@ export interface ReceiptCard {
 /** Everything the intake operation needs; the caller validates the inputs. */
 export interface CreateIntakeReceiptCommand {
   /** How the form referenced the project: existing id or new name. */
-  project: IntakeProjectSelector;
+  project: ProjectSelector;
   /** Media type id from the reference list. */
   mediaTypeId: number;
   /** Batch size; at least 1 (schema CHECK and zod both enforce). */
@@ -117,11 +125,10 @@ function isReceiptKind(value: string): value is ReceiptKind {
  *
  * @param database The transaction scope to work in.
  * @param mediaTypeId The media type id from the form.
- * @returns The media type id.
  * @throws HttpError 400 "media_type_not_found" when the id is not in the
  *   reference list.
  */
-function requireExistingMediaTypeId(database: TransactionScope, mediaTypeId: number): number {
+function requireExistingMediaTypeId(database: TransactionScope, mediaTypeId: number): void {
   const mediaType = database
     .select({ id: mediaTypes.id })
     .from(mediaTypes)
@@ -130,7 +137,77 @@ function requireExistingMediaTypeId(database: TransactionScope, mediaTypeId: num
   if (mediaType === undefined) {
     throw new HttpError(400, 'media_type_not_found', `Media type ${mediaTypeId} does not exist`);
   }
-  return mediaType.id;
+}
+
+/**
+ * Enforces the batch-size invariant at the domain level.
+ *
+ * The route's zod schema and the schema CHECK reject quantity < 1 as well,
+ * but the domain operations enforce it themselves so no caller can bypass
+ * the invariant (spec #17: invariants hold at schema AND domain level).
+ *
+ * @param quantity The batch size from the form.
+ * @throws HttpError 400 "validation_failed" when the quantity is below 1.
+ */
+function requireValidQuantity(quantity: number): void {
+  if (quantity < 1) {
+    throw new HttpError(400, 'validation_failed', 'Quantity must be at least 1');
+  }
+}
+
+/**
+ * Writes one immutable change-log entry (glossary: «журнал изменений»).
+ *
+ * Every card action records exactly one entry in the same transaction as
+ * the action itself (docs/data-model.md lifecycle). Lifecycle entries
+ * (created, handed_over, ...) carry no per-field values; those arrive with
+ * the admin-corrections slice.
+ *
+ * @param database The transaction scope to work in.
+ * @param entry The entry's receipt, timestamp (UTC), author, and action.
+ */
+function insertChangeLogEntry(
+  database: TransactionScope,
+  entry: { receiptId: number; timestampUtc: string; authorId: number; action: ChangeLogAction },
+): void {
+  database
+    .insert(changeLog)
+    .values({
+      receiptId: entry.receiptId,
+      timestamp: entry.timestampUtc,
+      authorId: entry.authorId,
+      action: entry.action,
+      field: null,
+      oldValue: null,
+      newValue: null,
+    })
+    .run();
+}
+
+/**
+ * Writes one pending outbox row (docs/data-model.md: one message per
+ * event, created in the same transaction as the action the chat
+ * notification belongs to).
+ *
+ * @param database The transaction scope to work in.
+ * @param row The row's event, receipt, and creation timestamp (UTC).
+ */
+function insertOutboxRow(
+  database: TransactionScope,
+  row: { event: OutboxEvent; receiptId: number; createdAtUtc: string },
+): void {
+  database
+    .insert(outbox)
+    .values({
+      event: row.event,
+      receiptId: row.receiptId,
+      status: 'pending',
+      attempts: 0,
+      telegramMessageId: null,
+      createdAt: row.createdAtUtc,
+      sentAt: null,
+    })
+    .run();
 }
 
 /**
@@ -178,17 +255,12 @@ function toReceiptCard(row: typeof receipts.$inferSelect): ReceiptCard {
  *   any database failure rolls the whole transaction back.
  */
 export function createIntakeReceipt(database: AppDatabase, command: CreateIntakeReceiptCommand): ReceiptCard {
-  // The route's zod schema rejects quantity < 1 and the schema CHECK would
-  // too; the domain operation enforces the invariant itself so no caller can
-  // bypass it (spec #17: invariants hold at schema AND domain level).
-  if (command.quantity < 1) {
-    throw new HttpError(400, 'validation_failed', 'Quantity must be at least 1');
-  }
+  requireValidQuantity(command.quantity);
 
   const createdAtUtc = new Date().toISOString();
 
   return database.transaction((tx) => {
-    const projectId = resolveIntakeProjectId(tx, command.project, command.author.telegramUserId, createdAtUtc);
+    const projectId = resolveProjectId(tx, command.project, command.author.telegramUserId, createdAtUtc);
     requireExistingMediaTypeId(tx, command.mediaTypeId);
 
     // One row-values object feeds both the insert and the returned card
@@ -214,29 +286,18 @@ export function createIntakeReceipt(database: AppDatabase, command: CreateIntake
     const insertResult = tx.insert(receipts).values(receiptRow).run();
     const receiptId = Number(insertResult.lastInsertRowid);
 
-    tx.insert(changeLog)
-      .values({
-        receiptId,
-        timestamp: createdAtUtc,
-        authorId: command.author.telegramUserId,
-        action: 'created',
-        field: null,
-        oldValue: null,
-        newValue: null,
-      })
-      .run();
+    insertChangeLogEntry(tx, {
+      receiptId,
+      timestampUtc: createdAtUtc,
+      authorId: command.author.telegramUserId,
+      action: 'created',
+    });
 
-    tx.insert(outbox)
-      .values({
-        event: 'intake',
-        receiptId,
-        status: 'pending',
-        attempts: 0,
-        telegramMessageId: null,
-        createdAt: createdAtUtc,
-        sentAt: null,
-      })
-      .run();
+    insertOutboxRow(tx, {
+      event: 'intake',
+      receiptId,
+      createdAtUtc,
+    });
 
     return toReceiptCard({ ...receiptRow, id: receiptId });
   });
@@ -257,20 +318,14 @@ export function createIntakeReceipt(database: AppDatabase, command: CreateIntake
  *   database failure rolls the whole transaction back.
  */
 export function createOwnMediaReceipt(database: AppDatabase, command: CreateOwnMediaReceiptCommand): ReceiptCard {
-  // Same invariant as intake: the route's zod schema and the schema CHECK
-  // reject quantity < 1 as well, but the domain operation enforces it
-  // itself so no caller can bypass it (spec #17: invariants hold at schema
-  // AND domain level).
-  if (command.quantity < 1) {
-    throw new HttpError(400, 'validation_failed', 'Quantity must be at least 1');
-  }
+  requireValidQuantity(command.quantity);
 
   const createdAtUtc = new Date().toISOString();
 
   return database.transaction((tx) => {
-    // Existing projects only: resolveIntakeProjectId's existing branch
-    // answers 400 "project_not_found" for a missing one.
-    const projectId = resolveIntakeProjectId(
+    // Existing projects only: resolveProjectId's existing branch answers
+    // 400 "project_not_found" for a missing one.
+    const projectId = resolveProjectId(
       tx,
       { kind: 'existing', projectId: command.projectId },
       command.author.telegramUserId,
@@ -302,29 +357,18 @@ export function createOwnMediaReceipt(database: AppDatabase, command: CreateOwnM
     const insertResult = tx.insert(receipts).values(receiptRow).run();
     const receiptId = Number(insertResult.lastInsertRowid);
 
-    tx.insert(changeLog)
-      .values({
-        receiptId,
-        timestamp: createdAtUtc,
-        authorId: command.author.telegramUserId,
-        action: 'created',
-        field: null,
-        oldValue: null,
-        newValue: null,
-      })
-      .run();
+    insertChangeLogEntry(tx, {
+      receiptId,
+      timestampUtc: createdAtUtc,
+      authorId: command.author.telegramUserId,
+      action: 'created',
+    });
 
-    tx.insert(outbox)
-      .values({
-        event: 'own_media_handed_over',
-        receiptId,
-        status: 'pending',
-        attempts: 0,
-        telegramMessageId: null,
-        createdAt: createdAtUtc,
-        sentAt: null,
-      })
-      .run();
+    insertOutboxRow(tx, {
+      event: 'own_media_handed_over',
+      receiptId,
+      createdAtUtc,
+    });
 
     return toReceiptCard({ ...receiptRow, id: receiptId });
   });
@@ -345,7 +389,9 @@ export function createOwnMediaReceipt(database: AppDatabase, command: CreateOwnM
  * @throws HttpError 404 "receipt_not_found" when the card does not exist or
  *   is softly deleted (a deleted card is not «в наличии»; decision #3);
  *   409 "handover_already_marked" when the card already has a handover date
- *   (decision #7); any database failure rolls the whole transaction back.
+ *   (decision #7); 409 "handover_not_allowed" when the card is not an
+ *   intake card «в наличии» (glossary); any database failure rolls the
+ *   whole transaction back.
  */
 export function handOverReceipt(database: AppDatabase, command: HandOverReceiptCommand): ReceiptCard {
   const handoverTimestampUtc = new Date().toISOString();
@@ -371,6 +417,18 @@ export function handOverReceipt(database: AppDatabase, command: HandOverReceiptC
         `Receipt ${command.receiptId} is already handed over`,
       );
     }
+    if (existingReceipt.kind !== 'intake' || existingReceipt.intakeDate === null) {
+      // «Отдача» closes a «в наличии» card — a «поступление» with an intake
+      // date and no handover date (glossary). «Свои носители» are born
+      // handed over and never accept a handover mark whatever their dates:
+      // their outbox event (own_media_handed_over) does not collide with
+      // handed_over, so the schema's UNIQUE backstop would not fire here.
+      throw new HttpError(
+        409,
+        'handover_not_allowed',
+        `Receipt ${command.receiptId} is not an intake card and cannot be handed over`,
+      );
+    }
 
     tx.update(receipts)
       .set({
@@ -381,29 +439,18 @@ export function handOverReceipt(database: AppDatabase, command: HandOverReceiptC
       .where(eq(receipts.id, command.receiptId))
       .run();
 
-    tx.insert(changeLog)
-      .values({
-        receiptId: command.receiptId,
-        timestamp: handoverTimestampUtc,
-        authorId: command.author.telegramUserId,
-        action: 'handed_over',
-        field: null,
-        oldValue: null,
-        newValue: null,
-      })
-      .run();
+    insertChangeLogEntry(tx, {
+      receiptId: command.receiptId,
+      timestampUtc: handoverTimestampUtc,
+      authorId: command.author.telegramUserId,
+      action: 'handed_over',
+    });
 
-    tx.insert(outbox)
-      .values({
-        event: 'handed_over',
-        receiptId: command.receiptId,
-        status: 'pending',
-        attempts: 0,
-        telegramMessageId: null,
-        createdAt: handoverTimestampUtc,
-        sentAt: null,
-      })
-      .run();
+    insertOutboxRow(tx, {
+      event: 'handed_over',
+      receiptId: command.receiptId,
+      createdAtUtc: handoverTimestampUtc,
+    });
 
     // The row existed at the top of the transaction and was updated inside
     // it; the re-read cannot miss it.

@@ -118,6 +118,18 @@ export const receipts = sqliteTable(
 );
 
 /**
+ * The lifecycle actions a change-log row records; mirrors the
+ * change_log_action_valid CHECK constraint below.
+ */
+export type ChangeLogAction =
+  | 'created'
+  | 'handed_over'
+  | 'edited'
+  | 'deleted'
+  | 'restored'
+  | 'photo_replaced';
+
+/**
  * Immutable history of actions on a receipt (glossary: "Журнал изменений"):
  * INSERT-only at the application level; one row per changed field for
  * edits («было → стало»). Project renames are not logged (the log covers
@@ -150,6 +162,12 @@ export const changeLog = sqliteTable(
     index('change_log_receipt_id_index').on(table.receiptId),
   ],
 );
+
+/**
+ * The chat-notification events an outbox row carries (decision #5);
+ * mirrors the outbox_event_valid CHECK constraint below.
+ */
+export type OutboxEvent = 'intake' | 'handed_over' | 'own_media_handed_over';
 
 /**
  * Chat notifications to send (docs/data-model.md): one row per event,

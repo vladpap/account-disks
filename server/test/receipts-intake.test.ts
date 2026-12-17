@@ -95,7 +95,7 @@ describe('receipt intake (POST /api/receipts)', () => {
       expect(receiptRows[0]!.intakeAuthorId).toBe(TEST_MEMBER.telegramUserId);
       expect(receiptRows[0]!.deletedAt).toBeNull();
 
-      // Exactly one «created» journal entry, attributed to the member.
+      // Exactly one «created» change-log entry, attributed to the member.
       const logRows = harness.database
         .select()
         .from(changeLog)
