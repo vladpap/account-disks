@@ -12,6 +12,7 @@
  * whole configuration objects that nest secrets deeper.
  */
 import pino, { type Logger } from 'pino';
+import { INIT_DATA_HEADER_NAME } from '../telegram/init-data.js';
 
 /** Default pino level for the application logger. */
 export const DEFAULT_LOG_LEVEL = 'info';
@@ -25,13 +26,18 @@ export const REDACTED_VALUE = '[REDACTED]';
  * - `botToken` / `*.botToken`: the bot token under the key names the
  *   configuration and the Telegram client use (issue #18, decision #16).
  * - `initData` / `*.initData`: the mini app session data, which issue #34
- *   will receive on requests and must never echo into logs.
+ *   receives on requests and must never echo into logs.
  * - `req.query.initData`, `req.headers.initdata`, `req.headers.initData`:
  *   the request-log shapes Fastify writes; Node lowercases header names,
  *   so both spellings are redacted.
+ * - `req.headers.<INIT_DATA_HEADER_NAME>`: the header the mini app carries
+ *   its initData in (issue #34). Fastify's default request serializer does
+ *   not log headers — the leak it does log is req.url — but the header is
+ *   redacted anyway so no future log shape can expose the session.
  * - `req.headers.authorization`: a conventional bearer-credential carrier.
  *
- * Paths are case sensitive (pino semantics).
+ * Paths are case sensitive (pino semantics); the header name constant is
+ * lowercase, matching how Node exposes request headers.
  */
 export const REDACTED_LOG_PATHS: readonly string[] = [
   'botToken',
@@ -41,6 +47,7 @@ export const REDACTED_LOG_PATHS: readonly string[] = [
   'req.query.initData',
   'req.headers.initdata',
   'req.headers.initData',
+  `req.headers.${INIT_DATA_HEADER_NAME}`,
   'req.headers.authorization',
 ];
 

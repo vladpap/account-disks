@@ -1,4 +1,5 @@
 import { buildApp } from './app.js';
+import { createTelegramMemberResolver } from './auth/telegram-member-resolver.js';
 import { openDatabase } from './db/client.js';
 import { createAppLogger } from './logging/logger.js';
 import { systemClock } from './telegram/clock.js';
@@ -75,13 +76,23 @@ const telegramClient = createGrammyTelegramClient({
   groupChatId: telegramConfiguration.groupChatId,
 });
 
+// Identity verification (issue #34) and chat-membership enforcement
+// (issue #35): every request carrying the mini app's initData header is
+// identified by verifying its signature and freshness, then the resolver
+// checks group-chat membership through the SAME Telegram client the outbox
+// sender uses (one grammY Bot instance, ADR 0001). The check is live at
+// every action — no caching, no membership table (decision #10).
+const memberResolver = createTelegramMemberResolver({
+  database,
+  botToken: telegramConfiguration.botToken,
+  clock: systemClock,
+  telegramClient,
+  logger,
+});
+
 const app = buildApp({
   database,
-  // Identity verification (initData signature + chat membership through
-  // the client above) arrives with issues #34/#35; until then no request
-  // resolves a member, so protected routes answer 401 and public routes
-  // keep working.
-  memberResolver: () => null,
+  memberResolver,
   photoStorageDirectory: process.env.PHOTO_STORAGE_DIR ?? DEFAULT_PHOTO_STORAGE_DIR,
   telegramClient,
   clock: systemClock,
