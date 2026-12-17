@@ -15,6 +15,7 @@ import type { ApiClient } from '../api/api-client.js';
 import { ADMIN_NAV_ITEMS, ADMIN_SECTION_ROOT_PATH } from './admin-nav.js';
 import { AdministratorsScreen } from './administrators/administrators-screen.js';
 import { JournalScreen } from './journal-screen.js';
+import { AdminReceiptRegistryScreen } from './receipts/receipt-registry-screen.js';
 import { ReferenceDataScreen } from './reference-data/reference-data-screen.js';
 
 /**
@@ -69,13 +70,21 @@ export function AdminSection({ apiClient }: AdminSectionProps) {
         path="reference-data"
         element={<ReferenceDataScreen apiClient={apiClient} />}
       />
-      {/* The screens of tickets #49–#57 register here; every other
-          path (a registry row before its screen exists, a stale deep
-          link) returns to the section landing. */}
+      {/* The card registry (issue #49, spec #20): every card as dense
+          rows, deleted ones marked; the row click opens the card screen
+          at receipts/:receiptId, which ticket #50 registers (until then
+          the catch-all below returns the navigation to the landing). */}
+      <Route
+        path="receipts"
+        element={<AdminReceiptRegistryScreen apiClient={apiClient} />}
+      />
       <Route
         path="journal"
         element={<JournalScreen apiClient={apiClient} />}
       />
+      {/* The remaining screens of tickets #50–#57 register here; every
+          other path (a registry row before its screen exists, a stale
+          deep link) returns to the section landing. */}
       <Route path="*" element={<Navigate to={ADMIN_SECTION_ROOT_PATH} replace />} />
     </Routes>
   );
