@@ -8,7 +8,9 @@
  * field rename breaks the build here instead of at runtime:
  *
  * - ProjectSummary ← server/src/routes/projects.ts (ProjectSummary)
- * - ReceiptListItem ← server/src/routes/receipts.ts (ReceiptCard + deletedAt)
+ * - ReceiptListItem ← server/src/routes/receipts.ts (ReceiptCard + deletedAt
+ *   + authorName; the server mirrors of domain/receipts.ts)
+ * - MediaTypeSummary ← server/src/routes/media-types.ts (MediaTypeSummary)
  * - InStockCounter, ReceiptListResponse ← server/src/routes/receipts.ts
  *
  * Business dates ('YYYY-MM-DD', Europe/Moscow) and the UTC ISO 8601
@@ -65,6 +67,23 @@ export interface ReceiptListItem {
   readonly createdAt: string;
   /** Soft-delete stamp; non-null only for administrator viewers. */
   readonly deletedAt: string | null;
+  /**
+   * Display name of the card's author, resolved by the server from the
+   * users directory (issue #71): `firstName (@username)` when the user
+   * has a Telegram username, plain `firstName` otherwise. One label per
+   * card (story 12): an intake card shows its intake author — also
+   * after handover — while «свои носители» cards are born handed over
+   * with no intake author, so their author is the handover author.
+   */
+  readonly authorName: string;
+}
+
+/** One entry of the media-types справочник (GET /api/media-types). */
+export interface MediaTypeSummary {
+  /** Primary key of the media type; the intake form submits this id. */
+  readonly id: number;
+  /** Display name, e.g. «диск» (glossary: «Носитель»). */
+  readonly name: string;
 }
 
 /**
