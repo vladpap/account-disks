@@ -11,14 +11,15 @@
  * - verifies the Telegram signature, HMAC-SHA-256 per issue #18 decision
  *   #10 (src/telegram/init-data.ts);
  * - rejects a stale auth_date against the injected clock (issue #33);
- * - checks chat membership through the injected Telegram client (issue
- *   #35, decision #10): getChatMember for the configured group chat, run
- *   at EVERY action — no membership table and no caching, so leaving the
- *   chat takes effect immediately (user story 12);
- * - upserts the participant into the users directory (telegram_user_id,
- *   first_name, username) so every later action is attributed (decision
- *   #10); the administrator flag is NOT touched here — the admin list
- *   belongs to the web interface (decision #3);
+ * - on valid initData, FIRST upserts the participant into the users
+ *   directory (telegram_user_id, first_name, username) so every later
+ *   action is attributed (decision #10); the administrator flag is NOT
+ *   touched here — the admin list belongs to the web interface (decision
+ *   #3);
+ * - THEN checks chat membership through the injected Telegram client
+ *   (issue #35, decision #10): getChatMember for the configured group
+ *   chat, run at EVERY action — no membership table and no caching, so
+ *   leaving the chat takes effect immediately (user story 12);
  * - returns the member with the isAdmin flag read back from the directory:
  *   the client role the CRM needs to hide admin pages (issue #20).
  *
@@ -38,10 +39,14 @@
  * outage is transient and retryable, while "not a member" is a standing
  * condition.
  *
- * The membership check runs BEFORE the users upsert: a rejected action must
- * not attribute history, so only a participant who may act enters the
- * directory. User story 5 puts the directory entry "at the first action";
- * an action rejected at the membership gate is not one.
+ * The step order is the one spec #18's Implementation Decisions fix
+ * («После успешной проверки: upsert в `users` (`telegram_user_id`,
+ * `first_name`, `username`), затем проверка членства через `getChatMember`»):
+ * a verified session identifies the participant, so the upsert runs FIRST
+ * and the directory entry stands even when the membership check then
+ * rejects the action — a rejected non-member and a failed check both leave
+ * their users row behind. initData verification precedes BOTH steps: a
+ * forged or stale session is rejected before any upsert or membership call.
  */
 import { eq } from 'drizzle-orm';
 import type { FastifyBaseLogger, FastifyRequest } from 'fastify';
@@ -149,9 +154,16 @@ export function createTelegramMemberResolver(
       throw new HttpError(401, 'invalid_init_data', 'Telegram initData carries no valid user');
     }
 
-    // Issue #35: membership at the moment of the action, checked through
-    // the injected client before anything is written — a rejected action
-    // leaves no directory row behind (see the module docstring).
+    // Spec #18's Implementation Decisions fix the order of the two steps
+    // after verification: FIRST the upsert into the users directory, THEN
+    // the membership check. The verified session identifies the participant,
+    // so the directory entry stands even when the check then rejects the
+    // action (see the module docstring).
+    upsertParticipant(database, participant, clock.now().toISOString());
+
+    // Issue #35: membership at the moment of the action, checked live
+    // through the injected client — no caching, no membership table, so
+    // leaving the chat takes effect at the next action (user story 12).
     const isChatMember = await checkGroupChatMembership(telegramClient, logger, participant.telegramUserId);
     if (!isChatMember) {
       throw new HttpError(
@@ -161,7 +173,6 @@ export function createTelegramMemberResolver(
       );
     }
 
-    upsertParticipant(database, participant, clock.now().toISOString());
     return { telegramUserId: participant.telegramUserId, isAdmin: readIsAdmin(database, participant.telegramUserId) };
   };
 }
@@ -227,8 +238,10 @@ function parseInitDataParticipant(rawUser: string | undefined): InitDataParticip
   }
   const candidate = parsed as Record<string, unknown>;
   const { id, first_name: firstName, username } = candidate;
-  // Telegram user ids fit in 52 bits (research doc §2), safely inside the
-  // integer range; a non-integer or non-positive id is not a participant.
+  // Telegram user ids are integers of up to 52 significant bits (branch
+  // research/mini-app-initdata: docs/research/mini-app-initdata.md, §2),
+  // safely inside the integer range; a non-integer or non-positive id is
+  // not a participant.
   if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) {
     return null;
   }
@@ -250,6 +263,10 @@ function parseInitDataParticipant(rawUser: string | undefined): InitDataParticip
  * NOT in the update set: the admin list is owned by the web interface
  * (decision #3), and created_at marks the moment the participant first
  * entered the directory.
+ *
+ * Per spec #18's Implementation Decisions this runs BEFORE the membership
+ * check, so a session that verification accepts leaves its directory row
+ * even when the membership check then rejects the action.
  *
  * @param database The users directory to write into.
  * @param participant The verified participant fields.

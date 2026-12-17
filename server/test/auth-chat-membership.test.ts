@@ -9,15 +9,19 @@
  * runs exactly as it does in production (decision #15: no real Telegram).
  *
  * What issue #35 adds on top of the #34 identification path (decision #10,
- * user stories 4, 12, 13):
+ * user stories 4, 12, 13), in the step order spec #18's Implementation
+ * Decisions fix — on valid initData FIRST the users upsert, THEN the
+ * membership check:
  * - a chat member passes and acts on protected routes;
- * - a non-member is rejected with a structured 403 and no directory row;
- * - a membership check that itself fails fails closed;
+ * - a non-member is rejected with a structured 403, but its directory row
+ *   stands — the entry is created on successful initData identification;
+ * - a membership check that itself fails fails closed, and its directory
+ *   row stands the same way;
  * - membership is re-checked at every action: no caching, no membership
  *   table, so leaving the chat takes effect immediately;
- * - invalid initData is rejected before any membership call.
+ * - invalid initData is rejected before the upsert and before any
+ *   membership call.
  */
-import { Writable } from 'node:stream';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { createTelegramMemberResolver } from '../src/auth/telegram-member-resolver.js';
@@ -26,6 +30,7 @@ import { users } from '../src/db/schema.js';
 import { createAppLogger } from '../src/logging/logger.js';
 import { TelegramClientError } from '../src/telegram/client.js';
 import { INIT_DATA_HEADER_NAME } from '../src/telegram/init-data.js';
+import { CollectingStream } from './support/collecting-stream.js';
 import { buildTestInitData, TEST_BOT_TOKEN } from './support/init-data-fixture.js';
 import { withHarness, type HarnessResolverContext } from './support/harness.js';
 
@@ -38,6 +43,9 @@ const FIXED_NOW_SECONDS = Math.floor(FIXED_NOW.getTime() / 1000);
 
 /** An auth_date 60 seconds before the fixed now: well inside the window. */
 const FRESH_AUTH_DATE_SECONDS = FIXED_NOW_SECONDS - 60;
+
+/** An auth_date 25 hours before the fixed now: outside the 24-hour window. */
+const STALE_AUTH_DATE_SECONDS = FIXED_NOW_SECONDS - 25 * 60 * 60;
 
 /** A participant id used by the tests; absent from every fresh database. */
 const PARTICIPANT_TELEGRAM_ID = 47110090;
@@ -74,21 +82,6 @@ function readStoredParticipant(database: AppDatabase): typeof users.$inferSelect
     .from(users)
     .where(eq(users.telegramUserId, PARTICIPANT_TELEGRAM_ID))
     .get();
-}
-
-/** A writable stream that collects everything written to it, for log tests. */
-class CollectingStream extends Writable {
-  readonly writtenChunks: string[] = [];
-
-  override _write(chunk: Buffer | string, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
-    this.writtenChunks.push(chunk.toString());
-    callback();
-  }
-
-  /** All collected output as one string. */
-  allText(): string {
-    return this.writtenChunks.join('');
-  }
 }
 
 describe('chat membership enforcement (issue #35)', () => {
@@ -136,7 +129,7 @@ describe('chat membership enforcement (issue #35)', () => {
     }, MEMBERSHIP_RESOLVER_OPTIONS);
   });
 
-  it('rejects a non-member with a structured 403 and leaves no directory row', async () => {
+  it('rejects a non-member with a structured 403 but keeps the directory row (spec #18 order)', async () => {
     await withHarness(async (harness) => {
       // The participant's session is valid, but they are not in the chat.
       harness.telegramClient.setMembershipResult(false);
@@ -155,18 +148,24 @@ describe('chat membership enforcement (issue #35)', () => {
       // The check ran and produced the rejection.
       expect(harness.telegramClient.membershipChecks).toEqual([PARTICIPANT_TELEGRAM_ID]);
 
-      // A rejected action attributes no history: the participant never
-      // enters the users directory (issue #35 decision).
+      // Spec #18's order: the upsert runs before the membership check, so
+      // the directory entry stands even though the action is rejected — a
+      // verified session identifies the participant, and the entry is
+      // created on successful initData identification.
       const storedUser = harness.database
         .select()
         .from(users)
         .where(eq(users.telegramUserId, PARTICIPANT_TELEGRAM_ID))
         .get();
-      expect(storedUser).toBeUndefined();
+      expect(storedUser).toMatchObject({
+        telegramUserId: PARTICIPANT_TELEGRAM_ID,
+        firstName: 'Nika',
+        username: 'nika_tester',
+      });
     }, MEMBERSHIP_RESOLVER_OPTIONS);
   });
 
-  it('fails closed with a structured 503 when the membership check hits a network error', async () => {
+  it('fails closed with a structured 503 on a network error, and the directory row stands', async () => {
     await withHarness(async (harness) => {
       // The check itself throws — a Telegram outage, never a "member"
       // answer. Fail closed must reject the action, not open access.
@@ -188,9 +187,12 @@ describe('chat membership enforcement (issue #35)', () => {
       // The check was attempted (recorded) even though it failed.
       expect(harness.telegramClient.membershipChecks).toEqual([PARTICIPANT_TELEGRAM_ID]);
 
-      // Fail closed also means no attribution: nothing is written for a
-      // request whose membership could not be established.
-      expect(readStoredParticipant(harness.database)).toBeUndefined();
+      // The action is still rejected, but the directory row stands: the
+      // upsert ran before the check (spec #18 order), so a failed check
+      // leaves the participant in the users directory.
+      expect(readStoredParticipant(harness.database)).toMatchObject({
+        telegramUserId: PARTICIPANT_TELEGRAM_ID,
+      });
     }, MEMBERSHIP_RESOLVER_OPTIONS);
   });
 
@@ -211,7 +213,11 @@ describe('chat membership enforcement (issue #35)', () => {
       expect(response.statusCode).toBe(503);
       const body = response.json() as { error: { code: string } };
       expect(body.error.code).toBe('membership_check_failed');
-      expect(readStoredParticipant(harness.database)).toBeUndefined();
+      // The directory row stands the same way as above: the upsert ran
+      // before the check (spec #18 order).
+      expect(readStoredParticipant(harness.database)).toMatchObject({
+        telegramUserId: PARTICIPANT_TELEGRAM_ID,
+      });
     }, MEMBERSHIP_RESOLVER_OPTIONS);
   });
 
@@ -281,18 +287,19 @@ describe('chat membership enforcement (issue #35)', () => {
         PARTICIPANT_TELEGRAM_ID,
       ]);
 
-      // The directory row from the first, allowed action is untouched by
-      // the later rejection — the gate never mutates history.
+      // The directory row stands after the rejection: the upsert ran before
+      // the membership check (spec #18 order), and the second action carries
+      // the same participant fields, so the row is unchanged.
       expect(readStoredParticipant(harness.database)).toMatchObject({
         telegramUserId: PARTICIPANT_TELEGRAM_ID,
       });
     }, MEMBERSHIP_RESOLVER_OPTIONS);
   });
 
-  it('rejects invalid initData before any membership call', async () => {
+  it('rejects invalid initData before any upsert or membership call', async () => {
     await withHarness(async (harness) => {
-      // A forged signature is rejected at verification, so the membership
-      // check must never run for it.
+      // A forged signature is rejected at verification, so neither the
+      // upsert nor the membership check may run for it.
       const forgedInitData = buildTestInitData({
         botToken: '9999999999:AForgedTokenThatMustNotAuthenticate',
         user: { telegramUserId: PARTICIPANT_TELEGRAM_ID, firstName: 'Impostor' },
@@ -309,7 +316,7 @@ describe('chat membership enforcement (issue #35)', () => {
       // A stale session is rejected the same way, before any membership call.
       const staleInitData = buildTestInitData({
         user: { telegramUserId: PARTICIPANT_TELEGRAM_ID, firstName: 'Nika' },
-        authDateSeconds: FIXED_NOW_SECONDS - 25 * 60 * 60,
+        authDateSeconds: STALE_AUTH_DATE_SECONDS,
       });
       const staleResponse = await harness.app.inject({
         method: 'GET',
@@ -322,7 +329,9 @@ describe('chat membership enforcement (issue #35)', () => {
       // A request with no credentials is anonymous: also no membership call.
       await harness.app.inject({ method: 'GET', url: '/api/me' });
 
-      // No membership check ran for any of the three.
+      // No membership check ran for any of the three, and no directory row
+      // exists: initData verification precedes BOTH the upsert and the
+      // membership check, so a forged or stale session leaves nothing.
       expect(harness.telegramClient.membershipChecks).toEqual([]);
       expect(readStoredParticipant(harness.database)).toBeUndefined();
     }, MEMBERSHIP_RESOLVER_OPTIONS);
