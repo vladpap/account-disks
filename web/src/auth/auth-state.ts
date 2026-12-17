@@ -15,17 +15,24 @@
  * - 503 membership_check_failed is a TRANSIENT failure of the live
  *   membership check (fail closed, spec #18 story 13): retry is
  *   meaningful, and this state must never be shown as «доступ запрещён»;
+ * - a thrown value that is not an ApiError (fetch rejected before any
+ *   response — device offline, server down) is a NETWORK failure: retry
+ *   is meaningful, but the cause is the connection, so the copy must not
+ *   blame the chat-membership check (spec review finding W2);
  * - anything else is an unknown error with a retry.
  *
  * The mapping is pure (status + code in, state out) so it is unit-tested
  * without a DOM and the screens stay dumb renderers of the state.
  */
 
+import { ApiError } from '../api/api-client.js';
+
 /** The user-facing states a failed auth bootstrap can end in. */
 export type AuthFailureState =
   | 'access-forbidden'
   | 'session-expired'
   | 'transient-failure'
+  | 'network-failure'
   | 'unknown-error';
 
 /**
@@ -53,4 +60,24 @@ export function mapAuthFailureToState(status: number): AuthFailureState {
     return 'transient-failure';
   }
   return 'unknown-error';
+}
+
+/**
+ * Maps whatever the session check threw to the auth bootstrap state.
+ *
+ * The gate catches everything the fetch can reject with: an ApiError
+ * carries a real HTTP answer and maps by its status, while a thrown
+ * value without a response (fetch rejected before any answer arrived —
+ * device offline, server down) is a network failure whose copy names the
+ * connection instead of the chat-membership check (spec review finding
+ * W2).
+ *
+ * @param failure The thrown value from the session-check request.
+ * @returns The state the auth gate renders for this failure.
+ */
+export function mapThrownAuthFailureToState(failure: unknown): AuthFailureState {
+  if (failure instanceof ApiError) {
+    return mapAuthFailureToState(failure.status);
+  }
+  return 'network-failure';
 }

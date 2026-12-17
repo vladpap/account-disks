@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ApiError, createApiClient, type ApiClient } from '../api/api-client.js';
+import { createApiClient, type ApiClient } from '../api/api-client.js';
 import { AppShell } from '../app-shell.js';
-import { mapAuthFailureToState, type AuthFailureState } from './auth-state.js';
+import { mapThrownAuthFailureToState, type AuthFailureState } from './auth-state.js';
 import { AuthFailureScreen, CheckingScreen } from './auth-screens.js';
 
 /**
@@ -16,8 +16,10 @@ import { AuthFailureScreen, CheckingScreen } from './auth-screens.js';
  *
  * - 200 → the app shell renders;
  * - 401/403/503 → the mapped AuthFailureState screen (see auth-state.ts);
- * - a network failure (fetch itself throws) → the transient state,
- *   because retrying is meaningful for it.
+ * - a network failure (fetch itself throws before any response) → the
+ *   network-failure state, whose copy names the connection: the cause
+ *   may be the device or the route to the server, not the chat-membership
+ *   check (spec review finding W2).
  *
  * The gate creates the session API client once per launch and hands it
  * to the app shell (ticket #41): the data screens fetch through it, so
@@ -53,13 +55,9 @@ export function AuthGate({ initData }: AuthGateProps) {
       await apiClient.request<{ telegramUserId: number; isAdmin: boolean }>('/api/me');
       setState({ kind: 'ready' });
     } catch (error) {
-      if (error instanceof ApiError) {
-        setState({ kind: 'failed', failure: mapAuthFailureToState(error.status) });
-        return;
-      }
-      // A network failure (fetch threw before any response): the same
-      // transient treatment as the 503 outage — retry is meaningful.
-      setState({ kind: 'failed', failure: 'transient-failure' });
+      // An ApiError maps by its status; a thrown value without a
+      // response is a network failure (see mapThrownAuthFailureToState).
+      setState({ kind: 'failed', failure: mapThrownAuthFailureToState(error) });
     }
   }, [apiClient]);
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { mapAuthFailureToState } from './auth-state.js';
+import { ApiError } from '../api/api-client.js';
+import { mapAuthFailureToState, mapThrownAuthFailureToState } from './auth-state.js';
 
 /**
  * The auth bootstrap of the mini app (issue #40) turns every API failure
@@ -16,7 +17,9 @@ import { mapAuthFailureToState } from './auth-state.js';
  *   link → session-expired;
  * - 503 membership_check_failed is a TRANSIENT failure → retry, and it
  *   must never be shown as «доступ запрещён»;
- * - any other status is an unknown error with a retry.
+ * - any other status is an unknown error with a retry;
+ * - a thrown value that is not an ApiError (fetch rejected before any
+ *   response) is a network failure with a retry.
  *
  * The error codes travel with the ApiError for logging; the status is the
  * discriminator the screens render on.
@@ -43,5 +46,30 @@ describe('mapAuthFailureToState', () => {
     expect(mapAuthFailureToState(500)).toBe('unknown-error');
     expect(mapAuthFailureToState(404)).toBe('unknown-error');
     expect(mapAuthFailureToState(400)).toBe('unknown-error');
+  });
+});
+
+/**
+ * The gate catches whatever the fetch throws. A network failure (device
+ * offline, server down) never produces an ApiError: fetch rejects with a
+ * TypeError before any response exists, so the real cause is the
+ * connection — the copy must not blame the chat-membership check the way
+ * the 503 membership_check_failed copy does (spec review finding W2).
+ */
+describe('mapThrownAuthFailureToState', () => {
+  it('maps a thrown network failure (fetch threw before any response) to the network state', () => {
+    expect(mapThrownAuthFailureToState(new TypeError('Failed to fetch'))).toBe('network-failure');
+  });
+
+  it('maps an ApiError to the state its status maps to', () => {
+    expect(
+      mapThrownAuthFailureToState(new ApiError(503, 'membership_check_failed', 'server message')),
+    ).toBe('transient-failure');
+    expect(
+      mapThrownAuthFailureToState(new ApiError(403, 'not_a_chat_member', 'server message')),
+    ).toBe('access-forbidden');
+    expect(
+      mapThrownAuthFailureToState(new ApiError(401, 'expired_init_data', 'server message')),
+    ).toBe('session-expired');
   });
 });

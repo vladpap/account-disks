@@ -2,6 +2,7 @@ import { VStack } from '@astryxdesign/core/Layout';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { Spinner } from '@astryxdesign/core/Spinner';
 import { Button } from '@astryxdesign/core/Button';
+import { NETWORK_FAILURE_MESSAGE } from '../api/failure-copy.js';
 import type { AuthFailureState } from './auth-state.js';
 
 /**
@@ -71,9 +72,9 @@ export interface AuthFailureScreenProps {
 
 /**
  * The failure texts per mapped state. The standing access-forbidden
- * state gets no retry (retrying cannot change membership); the transient
- * and unknown states offer one; the session-expired state explains the
- * re-open path and offers a reload.
+ * state gets no retry (retrying cannot change membership); the transient,
+ * network, and unknown states offer one; the session-expired state
+ * explains the re-open path and offers a reload.
  */
 const FAILURE_COPY: Record<
   AuthFailureState,
@@ -95,6 +96,16 @@ const FAILURE_COPY: Record<
     title: 'Сервис временно недоступен',
     description:
       'Не удалось проверить доступ: временная неполадка при проверке чата. Попробуйте ещё раз.',
+    retry: 'retry',
+  },
+  // A network failure (fetch threw before any response) names the
+  // connection: the cause may be the device or the route to the server,
+  // not the chat-membership check the transient copy describes (finding
+  // W2). The copy is the shared network-failure message of the form
+  // sheets, so every network copy in the app says the same thing.
+  'network-failure': {
+    title: 'Не удалось проверить доступ',
+    description: NETWORK_FAILURE_MESSAGE,
     retry: 'retry',
   },
   'unknown-error': {
