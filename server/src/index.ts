@@ -36,8 +36,10 @@ const DEFAULT_PHOTO_STORAGE_DIR = 'data/photos';
 /**
  * How often the outbox sender worker drains pending rows (issue #36). One
  * second keeps freshly recorded events reaching the chat promptly (issue
- * #18 user story 6) while leaving headroom for the per-chat rate limit
- * that issue #37 will enforce on the sends themselves.
+ * #18 user story 6). The per-chat and per-group limits of issue #37 are
+ * enforced INSIDE the drain cycle (the sender waits out the pacing gaps),
+ * so a cycle with many rows runs longer than this interval; the loop then
+ * starts the next cycle right after the previous one finished.
  */
 const DEFAULT_OUTBOX_SENDER_INTERVAL_MS = 1000;
 

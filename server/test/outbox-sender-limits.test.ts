@@ -288,6 +288,36 @@ describe('outbox sender per-minute group pacing (issue #37)', () => {
   });
 });
 
+describe('outbox sender attempts accounting (issue #37)', () => {
+  it('records one attempt for a delivery that succeeds on the first try', async () => {
+    const clock = createControllableClock(BASE_INSTANT);
+    const senderWait = createRecordingSenderWait(clock);
+    await withHarness(
+      async (harness) => {
+        const references = seedSenderReferences(harness.database);
+        const { outboxId } = insertPendingOutboxRow(harness.database, {
+          event: 'intake',
+          projectId: references.projectId,
+          mediaTypeId: references.diskTypeId,
+          photoPath: 'photos/2026-12/first-try.jpg',
+        });
+
+        await harness.app.outboxSender.runCycle();
+
+        // The counter grows on EVERY send, successful ones included: the
+        // status and the attempts count are the delivery facts the admin
+        // interface reads from the outbox data (issue #37).
+        const sentRow = readOutboxRow(harness.database, outboxId);
+        expect(sentRow.status).toBe('sent');
+        expect(sentRow.attempts).toBe(1);
+        // A first-try delivery needs no pacing wait and no retry wait.
+        expect(senderWait.requestedPauseMilliseconds).toEqual([]);
+      },
+      { clock, senderWait },
+    );
+  });
+});
+
 describe('outbox sender failed finalization (issue #37)', () => {
   it('finalizes a row as failed after 10 non-rate-limit failures and messages the accounting group', async () => {
     const clock = createControllableClock(BASE_INSTANT);
