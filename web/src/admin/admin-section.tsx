@@ -16,6 +16,7 @@ import { ADMIN_NAV_ITEMS, ADMIN_SECTION_ROOT_PATH } from './admin-nav.js';
 import { AdministratorsScreen } from './administrators/administrators-screen.js';
 import { JournalScreen } from './journal-screen.js';
 import { AdminReceiptRegistryScreen } from './receipts/receipt-registry-screen.js';
+import { ReceiptCardScreen } from './receipts/receipt-card-screen.js';
 import { ReferenceDataScreen } from './reference-data/reference-data-screen.js';
 
 /**
@@ -33,11 +34,11 @@ import { ReferenceDataScreen } from './reference-data/reference-data-screen.js';
  * pattern (see screens/main-screen.tsx), not a scaffolded shell
  * template — web/AGENTS.md forbids the StyleX compiler. The landing
  * at the section root is the navigation: one row per registry entry
- * (admin-nav.ts), dense rows per the Astryx rule. The CRM screens
- * arrive with tickets #49–#57; until then every other path inside the
- * section returns to the landing, so a registry row starts working
- * the moment its ticket registers the screen — no landing change
- * needed.
+ * (admin-nav.ts), dense rows per the Astryx rule. The screens of
+ * tickets #49–#55 are registered; the system-status screen (ticket
+ * #57, shared with the backup mark of #68) is the one left. Any other
+ * path inside the section returns to the landing, so a stale deep link
+ * never dead-ends.
  */
 
 /** Props of the admin section frame. */
@@ -72,19 +73,26 @@ export function AdminSection({ apiClient }: AdminSectionProps) {
       />
       {/* The card registry (issue #49, spec #20): every card as dense
           rows, deleted ones marked; the row click opens the card screen
-          at receipts/:receiptId, which ticket #50 registers (until then
-          the catch-all below returns the navigation to the landing). */}
+          at receipts/:receiptId, registered below. */}
       <Route
         path="receipts"
         element={<AdminReceiptRegistryScreen apiClient={apiClient} />}
+      />
+      {/* The card screen (issue #50, spec #20): one card's fields and
+          its change history. A DETAIL route, not a nav entry — the
+          registry row and the journal row navigate here; the wave-4
+          tickets (#51, #52, #56) attach their action affordances to it. */}
+      <Route
+        path="receipts/:receiptId"
+        element={<ReceiptCardScreen apiClient={apiClient} />}
       />
       <Route
         path="journal"
         element={<JournalScreen apiClient={apiClient} />}
       />
-      {/* The remaining screens of tickets #50–#57 register here; every
-          other path (a registry row before its screen exists, a stale
-          deep link) returns to the section landing. */}
+      {/* The remaining screen — the system status (ticket #57, shared
+          with the backup mark of #68) — registers here; every other
+          path (a stale deep link) returns to the section landing. */}
       <Route path="*" element={<Navigate to={ADMIN_SECTION_ROOT_PATH} replace />} />
     </Routes>
   );

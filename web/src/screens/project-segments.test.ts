@@ -185,3 +185,26 @@ describe('filterReceiptsBySegment', () => {
     expect(filterReceiptsBySegment([], 'handed-over')).toEqual([]);
   });
 });
+
+describe('status derivations on any shape carrying the two business dates', () => {
+  // Issue #50: the admin card screen derives the status of a card from
+  // its detail read (GET /api/receipts/:id), which is not a
+  // ReceiptListItem. Statuses are derived from dates only, so the
+  // derivations read the two date fields and nothing else — the same
+  // glossary rule on every source.
+
+  it('classifies a detail-shaped card (dates only) like the list item', () => {
+    const inStockDetail = { intakeDate: '2026-12-01', handoverDate: null };
+    const handedOverDetail = { intakeDate: '2026-12-01', handoverDate: '2026-12-10' };
+    const ownMediaDetail = { intakeDate: null, handoverDate: '2026-12-10' };
+
+    expect(isReceiptInStock(inStockDetail)).toBe(true);
+    expect(isReceiptHandedOver(inStockDetail)).toBe(false);
+
+    expect(isReceiptInStock(handedOverDetail)).toBe(false);
+    expect(isReceiptHandedOver(handedOverDetail)).toBe(true);
+
+    expect(isReceiptInStock(ownMediaDetail)).toBe(false);
+    expect(isReceiptHandedOver(ownMediaDetail)).toBe(true);
+  });
+});

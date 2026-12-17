@@ -42,10 +42,8 @@ import { ChangeLogEntryRow } from './journal-entry.js';
  * admin section frame one level up; this screen is the interface, not
  * the guard.
  *
- * Each row links back to its card (/admin/receipts/:receiptId). That
- * detail route is registered by ticket #50 (a later wave); until it
- * lands, the admin section's catch-all returns the navigation to the
- * section landing — the expected intermediate state of this ticket.
+ * Each row links back to its card (/admin/receipts/:receiptId), the
+ * card screen registered by ticket #50.
  *
  * The states follow the screens' shared lifecycle (screen-data.ts):
  * skeleton rows while loading, the error banner with a retry on
@@ -112,8 +110,7 @@ export function JournalScreen({ apiClient }: JournalScreenProps) {
             entry={entry}
             referenceNames={journalData.referenceNames}
             // The card detail route (/admin/receipts/:receiptId) is
-            // registered by ticket #50; until it lands the admin
-            // section catch-all returns this navigation to the landing.
+            // registered by ticket #50.
             onOpenReceipt={(receiptId) => navigate(`/admin/receipts/${receiptId}`)}
           />
         ))}

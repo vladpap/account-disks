@@ -54,13 +54,29 @@ export function toSegmentValue(value: string): SegmentValue {
 }
 
 /**
+ * The date fields the status derivations read: a card list item
+ * (ReceiptListItem) or any other shape carrying the two business
+ * dates — the admin card screen's detail read (issue #50,
+ * ReceiptCardDetail) is the second source. Statuses are derived from
+ * dates only (docs/data-model.md), so the derivations never need the
+ * card's other fields.
+ */
+export interface ReceiptDateFields {
+  /** Business date of the intake ('YYYY-MM-DD'); null for own_media. */
+  readonly intakeDate: string | null;
+  /** Business date of the handover ('YYYY-MM-DD'); null while «в наличии». */
+  readonly handoverDate: string | null;
+}
+
+/**
  * Whether a card is «в наличии»: it has an intake date and no handover
  * date (the glossary definition; own_media cards are never in stock).
  *
- * @param receipt The card to classify.
+ * @param receipt The card to classify — any shape carrying the two
+ *   business dates (a list item or the card detail read).
  * @returns True when the card belongs to the «В наличии» segment.
  */
-export function isReceiptInStock(receipt: ReceiptListItem): boolean {
+export function isReceiptInStock(receipt: ReceiptDateFields): boolean {
   return receipt.intakeDate !== null && receipt.handoverDate === null;
 }
 
@@ -68,10 +84,11 @@ export function isReceiptInStock(receipt: ReceiptListItem): boolean {
  * Whether a card is «отдан заказчику»: it has a handover date. Own
  * media cards are born handed over, so they count here.
  *
- * @param receipt The card to classify.
+ * @param receipt The card to classify — any shape carrying the two
+ *   business dates (a list item or the card detail read).
  * @returns True when the card belongs to the «Отдан заказчику» segment.
  */
-export function isReceiptHandedOver(receipt: ReceiptListItem): boolean {
+export function isReceiptHandedOver(receipt: ReceiptDateFields): boolean {
   return receipt.handoverDate !== null;
 }
 
@@ -79,11 +96,12 @@ export function isReceiptHandedOver(receipt: ReceiptListItem): boolean {
  * Whether a card belongs to the given segment: «в наличии» or
  * «отдан заказчику», by the glossary derivations above.
  *
- * @param receipt The card to classify.
+ * @param receipt The card to classify — any shape carrying the two
+ *   business dates (a list item or the card detail read).
  * @param segment The selected segment value.
  * @returns True when the card belongs to the segment.
  */
-export function isReceiptInSegment(receipt: ReceiptListItem, segment: SegmentValue): boolean {
+export function isReceiptInSegment(receipt: ReceiptDateFields, segment: SegmentValue): boolean {
   return segment === 'in-stock' ? isReceiptInStock(receipt) : isReceiptHandedOver(receipt);
 }
 

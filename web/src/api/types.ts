@@ -11,6 +11,8 @@
  * - ProjectSummary ← server/src/routes/projects.ts (ProjectSummary)
  * - ReceiptListItem ← server/src/routes/receipts.ts (ReceiptCard + deletedAt
  *   + authorName; the server mirrors of domain/receipts.ts)
+ * - ReceiptCardDetail ← server/src/domain/receipts.ts (issue #50; the
+ *   GET /api/receipts/:id detail answer with deletedAt + author names)
  * - MediaTypeSummary ← server/src/routes/media-types.ts (MediaTypeSummary)
  * - InStockCounter, ReceiptListResponse ← server/src/routes/receipts.ts
  * - AdministratorSummary ← server/src/domain/administrators.ts (issue #55)
@@ -101,6 +103,52 @@ export interface MediaTypeSummary {
   readonly id: number;
   /** Display name, e.g. «диск» (glossary: «Носитель»). */
   readonly name: string;
+}
+
+/**
+ * One card as GET /api/receipts/:id answers it (issue #50): the card
+ * fields plus the two facts the admin card screen needs beyond the
+ * create/edit answers — the soft-delete stamp (the «удалён» marker
+ * source; participants only ever receive null because a deleted card
+ * stays invisible to them, decision #3) and the display names of the
+ * intake and handover authors. Mirrors ReceiptCardDetail in
+ * server/src/domain/receipts.ts.
+ */
+export interface ReceiptCardDetail {
+  readonly id: number;
+  readonly kind: ReceiptKind;
+  /** Reference into GET /api/media-types (the справочник). */
+  readonly mediaTypeId: number;
+  /** Quantity of носители in the batch; always ≥ 1. */
+  readonly quantity: number;
+  readonly projectId: number;
+  /** Free text with customer-signed media names; always null for own_media. */
+  readonly naming: string | null;
+  /** Business date of the intake; null only for own_media. */
+  readonly intakeDate: string | null;
+  /** Telegram user id of the intake author; null only for own_media. */
+  readonly intakeAuthorId: number | null;
+  /** «заметка поступления». */
+  readonly intakeNote: string | null;
+  /** Business date of the handover; null while «в наличии». */
+  readonly handoverDate: string | null;
+  readonly handoverAuthorId: number | null;
+  /** «заметка отдачи»; partial handover is described here. */
+  readonly handoverNote: string | null;
+  readonly photoPath: string | null;
+  /** Technical creation timestamp, UTC ISO 8601 — not a business date. */
+  readonly createdAt: string;
+  /** Soft-delete stamp (UTC ISO 8601); non-null only for deleted cards the administrator reads. */
+  readonly deletedAt: string | null;
+  /**
+   * Display name of the intake author in the users-directory format
+   * (issue #71): `firstName (@username)` when the user has a Telegram
+   * username, plain `firstName` otherwise. Null for «свои носители»
+   * cards, which are born handed over with no intake author.
+   */
+  readonly intakeAuthorName: string | null;
+  /** Display name of the handover author; null while the card is «в наличии». */
+  readonly handoverAuthorName: string | null;
 }
 
 /**

@@ -71,10 +71,7 @@ import {
  * lists) with the photo as start content, the именование (or «тип ·
  * количество шт.») as the label, the deletion marker and the meta
  * line as the description, and a chevron — clicking a row opens the
- * card at /admin/receipts/:receiptId. That detail route is registered
- * by ticket #50; until it lands, the admin section's catch-all sends
- * the navigation back to the section landing (expected intermediate
- * state).
+ * card at /admin/receipts/:receiptId (registered by ticket #50).
  *
  * States: loading shows skeleton rows, an empty registry or a
  * filtered-empty list an EmptyState (with a reset action when a filter
