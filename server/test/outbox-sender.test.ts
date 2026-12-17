@@ -16,64 +16,33 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Writable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { openDatabase } from '../src/db/client.js';
 import type { AppDatabase } from '../src/db/client.js';
-import {
-  mediaTypes,
-  outbox,
-  receipts,
-  type OutboxEvent,
-  type ReceiptKind,
-} from '../src/db/schema.js';
+import { outbox, receipts } from '../src/db/schema.js';
 import { savePhotoFile } from '../src/domain/photos.js';
 import type { Clock } from '../src/telegram/clock.js';
 import { createOutboxSender, startOutboxSenderWorker, type OutboxSender } from '../src/telegram/outbox-sender.js';
 import { createAppLogger } from '../src/logging/logger.js';
+import { CollectingStream } from './support/collecting-stream.js';
 import {
-  FIXTURE_TIMESTAMP,
+  FIXTURE_PROJECT_NAME,
   MINIMAL_JPEG_BYTES,
   buildIntakeForm,
   seededDiskTypeId,
   seedFixtureUser,
   seedProject,
 } from './support/fixtures.js';
-import { createFakeTelegramClient } from './support/fake-telegram-client.js';
+import { FIRST_FAKE_MESSAGE_ID, createFakeTelegramClient } from './support/fake-telegram-client.js';
 import { withHarness } from './support/harness.js';
+import { insertPendingOutboxRow, mediaTypeIdByName, readOutboxRow } from './support/outbox-fixtures.js';
 import { createImmediateSenderWait } from './support/sender-time.js';
 
 /** A fixed instant so sent_at never depends on real time (issue #33). */
 const FIXED_CLOCK_INSTANT = new Date('2026-12-17T12:00:00.000Z');
 const FIXED_CLOCK: Clock = { now: () => FIXED_CLOCK_INSTANT };
 const FIXED_CLOCK_ISO = FIXED_CLOCK_INSTANT.toISOString();
-
-/** The first message id the fake client hands out (see fake-telegram-client). */
-const FIRST_FAKE_MESSAGE_ID = 1000;
-
-/** Name of the fixture project the sender tests hang their rows off. */
-const SENDER_TEST_PROJECT_NAME = 'Fixture Project';
-
-/**
- * Looks up a seeded media type by name.
- *
- * @param database The database to query.
- * @param name The media type name from the seed migration.
- * @returns The media type id.
- * @throws If the seed migration did not create the type.
- */
-function mediaTypeIdByName(database: AppDatabase, name: string): number {
-  const row = database
-    .select({ id: mediaTypes.id })
-    .from(mediaTypes)
-    .where(eq(mediaTypes.name, name))
-    .get();
-  if (row === undefined) {
-    throw new Error(`Media type "${name}" is missing; the seed migration did not run`);
-  }
-  return row.id;
-}
 
 /**
  * Seeds the reference rows the sender's joins need (one user, one project,
@@ -88,7 +57,7 @@ function seedSenderReferences(database: AppDatabase): {
   dvdTypeId: number;
 } {
   seedFixtureUser(database);
-  const projectId = seedProject(database, SENDER_TEST_PROJECT_NAME);
+  const projectId = seedProject(database, FIXTURE_PROJECT_NAME);
   return {
     projectId,
     diskTypeId: seededDiskTypeId(database),
@@ -97,99 +66,13 @@ function seedSenderReferences(database: AppDatabase): {
 }
 
 /**
- * Inserts one receipt plus its `pending` outbox row and returns both ids.
- *
- * The receipt carries only what the sender's joins read (project, media
- * type, photo path); author and handover columns stay null because the
- * sender never looks at them.
- *
- * @param database The harness database to insert into.
- * @param options Event, references, optional photo path, and creation time.
- * @returns The new receipt id and outbox id.
- */
-function insertPendingOutboxRow(
-  database: AppDatabase,
-  options: {
-    event: OutboxEvent;
-    projectId: number;
-    mediaTypeId: number;
-    photoPath?: string | null;
-    createdAt?: string;
-  },
-): { receiptId: number; outboxId: number } {
-  const kind: ReceiptKind =
-    options.event === 'own_media_handed_over' ? 'own_media' : 'intake';
-  const createdAt = options.createdAt ?? FIXTURE_TIMESTAMP;
-  const receiptRow = database
-    .insert(receipts)
-    .values({
-      kind,
-      mediaTypeId: options.mediaTypeId,
-      quantity: 1,
-      projectId: options.projectId,
-      photoPath: options.photoPath ?? null,
-      createdAt,
-    })
-    .returning({ id: receipts.id })
-    .get()!;
-  const outboxRow = database
-    .insert(outbox)
-    .values({
-      event: options.event,
-      receiptId: receiptRow.id,
-      status: 'pending',
-      attempts: 0,
-      telegramMessageId: null,
-      createdAt,
-      sentAt: null,
-    })
-    .returning({ id: outbox.id })
-    .get()!;
-  return { receiptId: receiptRow.id, outboxId: outboxRow.id };
-}
-
-/**
- * Reads one outbox row by id.
- *
- * @param database The harness database to query.
- * @param outboxId The row id.
- * @returns The stored outbox row.
- */
-function readOutboxRow(database: AppDatabase, outboxId: number) {
-  const row = database.select().from(outbox).where(eq(outbox.id, outboxId)).get();
-  if (row === undefined) {
-    throw new Error(`Outbox row ${outboxId} vanished`);
-  }
-  return row;
-}
-
-/** A writable stream that collects everything written to it. */
-class CollectingLogStream extends Writable {
-  readonly writtenText: string[] = [];
-
-  override _write(
-    chunk: Buffer | string,
-    _encoding: BufferEncoding,
-    callback: (error?: Error | null) => void,
-  ): void {
-    this.writtenText.push(chunk.toString());
-    callback();
-  }
-
-  /** All collected output as one string. */
-  allText(): string {
-    return this.writtenText.join('');
-  }
-}
-
-/**
  * Creates a logger writing JSON lines into a collecting stream, so tests
  * can assert the sender logged a send failure (issue #36).
  *
  * @returns The logger to inject and the stream that collects its output.
  */
-function createCapturingLogger(): { logger: ReturnType<typeof createAppLogger>; stream: CollectingLogStream } {
-  const stream = new CollectingLogStream();
+function createCapturingLogger(): { logger: ReturnType<typeof createAppLogger>; stream: CollectingStream } {
+  const stream = new CollectingStream();
   const logger = createAppLogger({ destination: stream, level: 'info' });
   return { logger, stream };
 }
@@ -479,7 +362,7 @@ describe('outbox sender (issue #36)', () => {
       {
         const opened = openDatabase(databasePath);
         seedFixtureUser(opened.database);
-        const projectId = seedProject(opened.database, SENDER_TEST_PROJECT_NAME);
+        const projectId = seedProject(opened.database, FIXTURE_PROJECT_NAME);
         const diskTypeId = seededDiskTypeId(opened.database);
         outboxId = insertPendingOutboxRow(opened.database, {
           event: 'intake',

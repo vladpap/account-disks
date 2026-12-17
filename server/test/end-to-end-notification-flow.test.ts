@@ -36,7 +36,7 @@ import { eq } from 'drizzle-orm';
 import { buildApp } from '../src/app.js';
 import type { AppDatabase } from '../src/db/client.js';
 import { openDatabase } from '../src/db/client.js';
-import { mediaTypes, outbox, users } from '../src/db/schema.js';
+import { outbox, users } from '../src/db/schema.js';
 import type { ReceiptCard } from '../src/domain/receipts.js';
 import { createAppLogger } from '../src/logging/logger.js';
 import type { Clock } from '../src/telegram/clock.js';
@@ -49,17 +49,15 @@ import {
   seedFixtureUser,
   seedProject,
 } from './support/fixtures.js';
-import { createFakeTelegramClient, type FakeTelegramClient } from './support/fake-telegram-client.js';
+import { FIRST_FAKE_MESSAGE_ID, createFakeTelegramClient, type FakeTelegramClient } from './support/fake-telegram-client.js';
 import { TEST_MEMBER, withHarness, type TestHarness } from './support/harness.js';
+import { mediaTypeIdByName } from './support/outbox-fixtures.js';
 import { createImmediateSenderWait } from './support/sender-time.js';
 
 /** A fixed instant so sent_at never depends on real time (issue #33). */
 const FIXED_CLOCK_INSTANT = new Date('2026-12-17T12:00:00.000Z');
 const FIXED_CLOCK: Clock = { now: () => FIXED_CLOCK_INSTANT };
 const FIXED_CLOCK_ISO = FIXED_CLOCK_INSTANT.toISOString();
-
-/** The first message id the fake client hands out (see fake-telegram-client). */
-const FIRST_FAKE_MESSAGE_ID = 1000;
 
 /** The second message id the fake client hands out. */
 const SECOND_FAKE_MESSAGE_ID = 1001;
@@ -78,26 +76,6 @@ const HANDOVER_CAPTION = `Отдано · диск проект „${END_TO_END_
 
 /** Caption decision #5 fixes for the own-media event of a «DVD» receipt. */
 const OWN_MEDIA_CAPTION = `Отданы свои носители · DVD проект „${END_TO_END_PROJECT_NAME}“`;
-
-/**
- * Looks up a seeded media type by name.
- *
- * @param database The database to query.
- * @param name The media type name from the seed migration.
- * @returns The media type id.
- * @throws If the seed migration did not create the type.
- */
-function mediaTypeIdByName(database: AppDatabase, name: string): number {
-  const row = database
-    .select({ id: mediaTypes.id })
-    .from(mediaTypes)
-    .where(eq(mediaTypes.name, name))
-    .get();
-  if (row === undefined) {
-    throw new Error(`Media type "${name}" is missing; the seed migration did not run`);
-  }
-  return row.id;
-}
 
 /**
  * Creates an intake card for a new project through the HTTP API and returns
@@ -150,13 +128,18 @@ async function handoverCardThroughApi(
 /**
  * Reads one outbox row by receipt id and event.
  *
- * @param database The database to query.
+ * Distinct from the shared readOutboxRow in support/outbox-fixtures.ts,
+ * which looks a row up by its own id: the end-to-end scenarios know the
+ * card and the event, not the outbox id (the HTTP flow creates the row),
+ * so this helper selects by the receipt/event pair instead.
+ *
+ * @param harness The harness whose database to query.
  * @param receiptId The receipt the notification belongs to.
  * @param event The outbox event to select.
  * @returns The stored outbox row.
  * @throws If no row with that receipt/event pair exists.
  */
-function readOutboxRow(harness: TestHarness, receiptId: number, event: string) {
+function readOutboxRowByReceiptAndEvent(harness: TestHarness, receiptId: number, event: string) {
   const row = harness.database
     .select()
     .from(outbox)
@@ -217,7 +200,7 @@ describe('end-to-end notification flow (issue #38)', () => {
 
         // The outbox row is marked sent with the Telegram message id and
         // the injected clock's instant.
-        const sentRow = readOutboxRow(harness, card.id, 'intake');
+        const sentRow = readOutboxRowByReceiptAndEvent(harness, card.id, 'intake');
         expect(sentRow.status).toBe('sent');
         expect(sentRow.telegramMessageId).toBe(FIRST_FAKE_MESSAGE_ID);
         expect(sentRow.sentAt).toBe(FIXED_CLOCK_ISO);
@@ -253,8 +236,8 @@ describe('end-to-end notification flow (issue #38)', () => {
         expect(harness.telegramClient.sentTextMessages).toEqual([]);
 
         // Both events are stored as sent, with increasing message ids.
-        const intakeRow = readOutboxRow(harness, card.id, 'intake');
-        const handoverRow = readOutboxRow(harness, card.id, 'handed_over');
+        const intakeRow = readOutboxRowByReceiptAndEvent(harness, card.id, 'intake');
+        const handoverRow = readOutboxRowByReceiptAndEvent(harness, card.id, 'handed_over');
         expect(intakeRow.status).toBe('sent');
         expect(intakeRow.telegramMessageId).toBe(FIRST_FAKE_MESSAGE_ID);
         expect(handoverRow.status).toBe('sent');
@@ -302,7 +285,7 @@ describe('end-to-end notification flow (issue #38)', () => {
         );
         expect(harness.telegramClient.sentTextMessages).toEqual([]);
 
-        const sentRow = readOutboxRow(harness, card.id, 'own_media_handed_over');
+        const sentRow = readOutboxRowByReceiptAndEvent(harness, card.id, 'own_media_handed_over');
         expect(sentRow.status).toBe('sent');
         expect(sentRow.telegramMessageId).toBe(FIRST_FAKE_MESSAGE_ID);
         expect(sentRow.sentAt).toBe(FIXED_CLOCK_ISO);
@@ -342,7 +325,7 @@ describe('end-to-end notification flow (issue #38)', () => {
           `Отданы свои носители · диск проект „${END_TO_END_PROJECT_NAME}“`,
         ]);
 
-        const sentRow = readOutboxRow(harness, card.id, 'own_media_handed_over');
+        const sentRow = readOutboxRowByReceiptAndEvent(harness, card.id, 'own_media_handed_over');
         expect(sentRow.status).toBe('sent');
         expect(sentRow.telegramMessageId).toBe(FIRST_FAKE_MESSAGE_ID);
         expect(sentRow.sentAt).toBe(FIXED_CLOCK_ISO);
@@ -398,9 +381,9 @@ describe('end-to-end notification flow (issue #38)', () => {
         }
         expect(harness.telegramClient.sentPhotoMessages).toHaveLength(3);
 
-        const intakeRow = readOutboxRow(harness, intakeCard.id, 'intake');
-        const handoverRow = readOutboxRow(harness, intakeCard.id, 'handed_over');
-        const ownMediaRow = readOutboxRow(harness, ownMediaCard.id, 'own_media_handed_over');
+        const intakeRow = readOutboxRowByReceiptAndEvent(harness, intakeCard.id, 'intake');
+        const handoverRow = readOutboxRowByReceiptAndEvent(harness, intakeCard.id, 'handed_over');
+        const ownMediaRow = readOutboxRowByReceiptAndEvent(harness, ownMediaCard.id, 'own_media_handed_over');
         expect([intakeRow, handoverRow, ownMediaRow].map((row) => row.status)).toEqual([
           'sent',
           'sent',

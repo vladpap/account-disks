@@ -7,38 +7,15 @@
  * public seam — and assert both the redaction and that ordinary fields
  * still pass through untouched.
  */
-import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Logger } from 'pino';
 import { DEFAULT_LOG_LEVEL, REDACTED_VALUE, createAppLogger } from '../src/logging/logger.js';
 import { INIT_DATA_HEADER_NAME } from '../src/telegram/init-data.js';
+import { CollectingStream } from './support/collecting-stream.js';
 
 /** Secrets used by the tests; their values must never appear in output. */
 const FAKE_BOT_TOKEN = '123456:TEST-secret-token-that-must-not-leak';
 const FAKE_INIT_DATA = 'user=%7B%22id%22%3A1%7D&hash=secret-hash';
-
-/** A writable stream that collects everything written to it, line by line. */
-class CollectingStream extends Writable {
-  readonly writtenChunks: string[] = [];
-
-  override _write(chunk: Buffer | string, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
-    this.writtenChunks.push(chunk.toString());
-    callback();
-  }
-
-  /** All collected output as one string. */
-  allText(): string {
-    return this.writtenChunks.join('');
-  }
-
-  /** The collected output parsed as one JSON log line per entry. */
-  parsedLines(): Record<string, unknown>[] {
-    return this.writtenChunks
-      .flatMap((chunk) => chunk.split('\n'))
-      .filter((line) => line.trim() !== '')
-      .map((line) => JSON.parse(line) as Record<string, unknown>);
-  }
-}
 
 /** Creates a logger writing into a fresh collecting stream. */
 function createCapturingLogger(options: { level?: string } = {}): { logger: Logger; stream: CollectingStream } {

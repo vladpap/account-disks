@@ -18,8 +18,11 @@ import type {
   TelegramClient,
 } from '../../src/telegram/client.js';
 
-/** Starting value of the fake's increasing message ids. */
-const FIRST_FAKE_MESSAGE_ID = 1000;
+/**
+ * Starting value of the fake's increasing message ids; exported so tests
+ * can assert the exact id a send received without duplicating the number.
+ */
+export const FIRST_FAKE_MESSAGE_ID = 1000;
 
 /** A photo message the fake was asked to send, recorded in call order. */
 export interface RecordedPhotoMessage {

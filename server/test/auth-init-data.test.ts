@@ -14,13 +14,13 @@
  * isAdmin flag — the role the CRM frontend needs to hide admin pages
  * (issue #20).
  */
-import { Writable } from 'node:stream';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { createTelegramMemberResolver } from '../src/auth/telegram-member-resolver.js';
 import { users } from '../src/db/schema.js';
 import { createAppLogger } from '../src/logging/logger.js';
 import { INIT_DATA_HEADER_NAME } from '../src/telegram/init-data.js';
+import { CollectingStream } from './support/collecting-stream.js';
 import { buildTestInitData, TEST_BOT_TOKEN } from './support/init-data-fixture.js';
 import { withHarness, type HarnessResolverContext } from './support/harness.js';
 
@@ -45,21 +45,6 @@ const PARTICIPANT_TELEGRAM_ID = 47110099;
  * stubs ADMIN_TELEGRAM_ID (src/db/seed.ts).
  */
 const SEEDED_ADMIN_TELEGRAM_ID = 47110098;
-
-/** A writable stream that collects everything written to it, for log tests. */
-class CollectingStream extends Writable {
-  readonly writtenChunks: string[] = [];
-
-  override _write(chunk: Buffer | string, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
-    this.writtenChunks.push(chunk.toString());
-    callback();
-  }
-
-  /** All collected output as one string. */
-  allText(): string {
-    return this.writtenChunks.join('');
-  }
-}
 
 /**
  * The harness options that run the REAL initData resolver (issue #34): a

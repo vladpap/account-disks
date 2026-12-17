@@ -16,50 +16,21 @@
  */
 import { describe, expect, it } from 'vitest';
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
 import type { AppDatabase } from '../src/db/client.js';
-import {
-  mediaTypes,
-  outbox,
-  receipts,
-  type OutboxEvent,
-  type ReceiptKind,
-} from '../src/db/schema.js';
+import { outbox } from '../src/db/schema.js';
 import { TelegramRateLimitedError } from '../src/telegram/client.js';
 import {
-  FIXTURE_TIMESTAMP,
+  FIXTURE_PROJECT_NAME,
   seededDiskTypeId,
   seedFixtureUser,
   seedProject,
 } from './support/fixtures.js';
+import { insertPendingOutboxRow, readOutboxRow } from './support/outbox-fixtures.js';
 import { createControllableClock, createRecordingSenderWait } from './support/sender-time.js';
 import { withHarness } from './support/harness.js';
 
 /** The fake time all tests start from; the recording wait moves it. */
 const BASE_INSTANT = new Date('2026-12-17T12:00:00.000Z');
-
-/** Name of the fixture project the sender tests hang their rows off. */
-const SENDER_TEST_PROJECT_NAME = 'Fixture Project';
-
-/**
- * Looks up a seeded media type by name.
- *
- * @param database The database to query.
- * @param name The media type name from the seed migration.
- * @returns The media type id.
- * @throws If the seed migration did not create the type.
- */
-function mediaTypeIdByName(database: AppDatabase, name: string): number {
-  const row = database
-    .select({ id: mediaTypes.id })
-    .from(mediaTypes)
-    .where(eq(mediaTypes.name, name))
-    .get();
-  if (row === undefined) {
-    throw new Error(`Media type "${name}" is missing; the seed migration did not run`);
-  }
-  return row.id;
-}
 
 /**
  * Seeds the reference rows the sender's joins need (one user, one project,
@@ -71,76 +42,9 @@ function mediaTypeIdByName(database: AppDatabase, name: string): number {
 function seedSenderReferences(database: AppDatabase): { projectId: number; diskTypeId: number } {
   seedFixtureUser(database);
   return {
-    projectId: seedProject(database, SENDER_TEST_PROJECT_NAME),
+    projectId: seedProject(database, FIXTURE_PROJECT_NAME),
     diskTypeId: seededDiskTypeId(database),
   };
-}
-
-/**
- * Inserts one receipt plus its `pending` outbox row and returns both ids.
- *
- * The receipt carries only what the sender's joins read (project, media
- * type, photo path); author and handover columns stay null because the
- * sender never looks at them.
- *
- * @param database The harness database to insert into.
- * @param options Event, references, optional photo path, and creation time.
- * @returns The new receipt id and outbox id.
- */
-function insertPendingOutboxRow(
-  database: AppDatabase,
-  options: {
-    event: OutboxEvent;
-    projectId: number;
-    mediaTypeId: number;
-    photoPath?: string | null;
-    createdAt?: string;
-  },
-): { receiptId: number; outboxId: number } {
-  const kind: ReceiptKind =
-    options.event === 'own_media_handed_over' ? 'own_media' : 'intake';
-  const createdAt = options.createdAt ?? FIXTURE_TIMESTAMP;
-  const receiptRow = database
-    .insert(receipts)
-    .values({
-      kind,
-      mediaTypeId: options.mediaTypeId,
-      quantity: 1,
-      projectId: options.projectId,
-      photoPath: options.photoPath ?? null,
-      createdAt,
-    })
-    .returning({ id: receipts.id })
-    .get()!;
-  const outboxRow = database
-    .insert(outbox)
-    .values({
-      event: options.event,
-      receiptId: receiptRow.id,
-      status: 'pending',
-      attempts: 0,
-      telegramMessageId: null,
-      createdAt,
-      sentAt: null,
-    })
-    .returning({ id: outbox.id })
-    .get()!;
-  return { receiptId: receiptRow.id, outboxId: outboxRow.id };
-}
-
-/**
- * Reads one outbox row by id.
- *
- * @param database The harness database to query.
- * @param outboxId The row id.
- * @returns The stored outbox row.
- */
-function readOutboxRow(database: AppDatabase, outboxId: number) {
-  const row = database.select().from(outbox).where(eq(outbox.id, outboxId)).get();
-  if (row === undefined) {
-    throw new Error(`Outbox row ${outboxId} vanished`);
-  }
-  return row;
 }
 
 describe('outbox sender pacing (issue #37)', () => {
