@@ -28,6 +28,23 @@ const WEB_APP_DATA_HMAC_KEY = 'WebAppData';
 /** The field carrying the Telegram signature; excluded from the signed data. */
 const HASH_FIELD_NAME = 'hash';
 
+/** The field carrying the session timestamp in Unix seconds. */
+export const AUTH_DATE_FIELD_NAME = 'auth_date';
+
+/** The field carrying the signed WebAppUser JSON. */
+export const USER_FIELD_NAME = 'user';
+
+/**
+ * The request header that carries the mini app's initData (issue #34).
+ *
+ * initData travels in a header and never in the query string: Fastify
+ * request logs include req.url, so a secret in the query string would leak
+ * into every request log line despite redaction (the warning from the
+ * issue #33 smoke test). The application logger redacts this header name
+ * as well (src/logging/logger.ts), so the value stays out of the logs too.
+ */
+export const INIT_DATA_HEADER_NAME = 'x-telegram-init-data';
+
 /**
  * The freshness window for `auth_date`: 24 hours (issue #18 proposes the
  * value; the spec asks for a named configuration constant so the window can

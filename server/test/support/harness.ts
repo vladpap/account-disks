@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import { buildApp } from '../../src/app.js';
 import type { Member } from '../../src/auth/member.js';
+import type { MemberResolver } from '../../src/auth/middleware.js';
 import { openDatabase, type AppDatabase, type OpenedDatabase } from '../../src/db/client.js';
 import { users } from '../../src/db/schema.js';
 import { createAppLogger } from '../../src/logging/logger.js';
@@ -20,13 +21,34 @@ export const ADMINISTRATOR_MEMBER: Member = { telegramUserId: 47110002, isAdmin:
 /** Prefix for temporary directories created by the harness and database tests. */
 export const TEMPORARY_DIRECTORY_PREFIX = 'account-disks-test-';
 
+/**
+ * The dependencies the harness hands to a custom member-resolver factory
+ * (issue #34). They are the very instances the application is built with,
+ * so a resolver operating on them sees the same database and clock.
+ */
+export interface HarnessResolverContext {
+  /** The harness Drizzle instance, same as the application queries. */
+  database: AppDatabase;
+  /** The clock injected into the application. */
+  clock: Clock;
+}
+
 /** Options for createTestHarness. */
 export interface TestHarnessOptions {
   /**
    * The member every request is authenticated as. Defaults to TEST_MEMBER;
-   * pass null to simulate a request without a resolved identity.
+   * pass null to simulate a request without a resolved identity. Ignored
+   * when memberResolver is provided.
    */
   member?: Member | null;
+  /**
+   * Builds the member resolver for this harness, replacing the default
+   * fixed-member substitution (issue #34). The factory receives the harness
+   * database and clock so the resolver operates on the same instances the
+   * application uses. When provided, the harness does NOT seed a substituted
+   * member: the resolver upserts participants itself as requests arrive.
+   */
+  memberResolver?: (context: HarnessResolverContext) => MemberResolver;
   /**
    * The clock injected into the application (issue #33). Defaults to
    * systemClock; rate-limit and retry tests (issues #36/#37) pass a
@@ -118,10 +140,21 @@ export function createTestHarness(options: TestHarnessOptions = {}): TestHarness
   const databasePath = path.join(temporaryDirectory, 'test.db');
   const photoDirectory = path.join(temporaryDirectory, 'photo-storage');
   const { database, close: closeDatabase } = openDatabase(databasePath);
-  seedHarnessMember(database, member);
+
+  // Issue #34: when a resolver factory is supplied, the application runs the
+  // real initData resolver and no substituted member is seeded — the resolver
+  // upserts participants into users as authenticated requests arrive.
+  let memberResolver: MemberResolver;
+  if (options.memberResolver !== undefined) {
+    memberResolver = options.memberResolver({ database, clock });
+  } else {
+    seedHarnessMember(database, member);
+    memberResolver = () => member;
+  }
+
   const app = buildApp({
     database,
-    memberResolver: () => member,
+    memberResolver,
     photoStorageDirectory: photoDirectory,
     telegramClient,
     clock,

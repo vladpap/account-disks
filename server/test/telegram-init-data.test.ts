@@ -79,6 +79,20 @@ describe('isTelegramInitDataHashValid (issue #34)', () => {
   it('rejects initData without a hash field', () => {
     expect(isTelegramInitDataHashValid(KNOWN_ANSWER_FIELDS, KNOWN_ANSWER_BOT_TOKEN)).toBe(false);
   });
+
+  it('verifies a fully URL-encoded initData string end to end', () => {
+    // The whole initData as Telegram would send it, URL-encoded, produced
+    // independently in Python. Parsing must decode the fields back to the
+    // exact signed form before the hash check.
+    const encodedInitData =
+      'auth_date=1765980000&query_id=AAHdFAoDAAAAAAAAAAQBEg' +
+      '&user=%7B%22id%22%3A47110001%2C%22first_name%22%3A%22Nika%22%2C%22username%22%3A%22nika_tester%22%2C%22language_code%22%3A%22ru%22%7D' +
+      '&hash=ca30f765af4625b77580696a9763a776ac961596437eb97e4078b4369b89606e';
+
+    const fields = parseTelegramInitDataFields(encodedInitData);
+
+    expect(isTelegramInitDataHashValid(fields, KNOWN_ANSWER_BOT_TOKEN)).toBe(true);
+  });
 });
 
 describe('parseTelegramInitDataFields (issue #34)', () => {
