@@ -6,6 +6,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import * as schema from './schema.js';
+import { seedFirstAdministrator } from './seed.js';
 
 /** Drizzle database instance typed with the full schema. */
 export type AppDatabase = BetterSQLite3Database<typeof schema>;
@@ -32,7 +33,9 @@ const migrationsFolder = fileURLToPath(new URL('../../drizzle', import.meta.url)
  * The file is created if missing; its parent directory is created too.
  * WAL journal mode is enabled (ADR 0001: one writer at a time, trivial
  * file-based backups) and foreign keys are enforced. All pending
- * migrations from drizzle/ are applied before the instance is returned.
+ * migrations from drizzle/ are applied, then the idempotent first-
+ * administrator seed runs (ADMIN_TELEGRAM_ID / ADMIN_FIRST_NAME environment
+ * variables; see src/db/seed.ts), before the instance is returned.
  *
  * @param databasePath Path to the SQLite file.
  * @returns The Drizzle instance, the raw connection, and a close function.
@@ -46,6 +49,7 @@ export function openDatabase(databasePath: string): OpenedDatabase {
 
   const database = drizzle(sqlite, { schema });
   migrate(database, { migrationsFolder });
+  seedFirstAdministrator(database);
 
   return {
     database,

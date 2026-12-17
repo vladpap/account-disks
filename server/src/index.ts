@@ -10,6 +10,10 @@ import { openDatabase } from './db/client.js';
  * - DATABASE_PATH: SQLite file location (default DEFAULT_DATABASE_PATH,
  *   relative to the working directory; the parent directory is created
  *   if missing).
+ * - ADMIN_TELEGRAM_ID: Telegram user id of the first administrator; when
+ *   set, the database seed creates or promotes that user (src/db/seed.ts).
+ * - ADMIN_FIRST_NAME: display name for the seeded administrator
+ *   (default «Администратор»).
  */
 
 const DEFAULT_PORT = 3000;

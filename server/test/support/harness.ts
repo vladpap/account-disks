@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../../src/app.js';
 import type { Member } from '../../src/auth/member.js';
-import { openDatabase } from '../../src/db/client.js';
+import { openDatabase, type OpenedDatabase } from '../../src/db/client.js';
 
 /** The test member substituted by default; tests may override it. */
 export const TEST_MEMBER: Member = { telegramUserId: 47110001, isAdmin: false };
@@ -70,6 +70,28 @@ export function createTestHarness(options: TestHarnessOptions = {}): TestHarness
       rmSync(temporaryDirectory, { recursive: true, force: true });
     },
   };
+}
+
+/**
+ * Runs one test against a freshly opened database in a temporary directory
+ * and always closes the connection and removes the directory afterwards.
+ *
+ * Used by database-level tests that do not need the HTTP application.
+ *
+ * @param run The test body; receives the opened database.
+ */
+export function withOpenedDatabase(run: (opened: OpenedDatabase) => void): void {
+  const temporaryDirectory = mkdtempSync(path.join(tmpdir(), TEMPORARY_DIRECTORY_PREFIX));
+  try {
+    const opened = openDatabase(path.join(temporaryDirectory, 'test.db'));
+    try {
+      run(opened);
+    } finally {
+      opened.close();
+    }
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
 }
 
 /**
