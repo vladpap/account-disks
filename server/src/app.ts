@@ -16,6 +16,7 @@ import { registerProjectRoutes } from './routes/projects.js';
 import { registerReceiptAdminRoutes } from './routes/receipts-admin.js';
 import { registerReceiptPhotoRoutes } from './routes/receipts-photo.js';
 import { registerReceiptRoutes } from './routes/receipts.js';
+import { registerSystemStatusRoutes } from './routes/system-status.js';
 import type { Clock } from './telegram/clock.js';
 import type { TelegramClient } from './telegram/client.js';
 import { createOutboxSender, type OutboxSender } from './telegram/outbox-sender.js';
@@ -40,6 +41,14 @@ export interface AppDependencies {
   memberResolver: MemberResolver;
   /** Root directory the `photos/` tree lives under (issue #24). */
   photoStorageDirectory: string;
+  /**
+   * Root data directory beside the SQLite database (ticket #68). The
+   * backup job (spec #21) writes its marker file here; the system-status
+   * endpoint reads it through domain/backup-mark.ts. Production resolves
+   * it as path.dirname(DATABASE_PATH) (src/index.ts; default `data/`);
+   * the test harness derives it from its temporary directory.
+   */
+  dataDirectory: string;
   /**
    * Telegram client for chat-membership checks and group notifications
    * (issue #33). Production runs the grammY implementation; tests
@@ -140,6 +149,12 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
   registerPhotoRoutes(app, dependencies.photoStorageDirectory);
   registerAdministratorRoutes(app, dependencies.database);
   registerChangeLogRoutes(app, dependencies.database);
+  // The system-status slice (ticket #57): the administrator reads the
+  // chat-notification statuses of the outbox. Registered before the SPA
+  // wildcard so the API route keeps router priority; ticket #68 extends
+  // this registrar with the backup-mark read (the data directory joins
+  // it as a dependency).
+  registerSystemStatusRoutes(app, dependencies.database, dependencies.dataDirectory);
   // Static SPA serving (issue #40) registers last: its wildcard route
   // serves the built mini app at the '/' prefix while the API routes keep
   // router priority; paths without a file fall through to the history

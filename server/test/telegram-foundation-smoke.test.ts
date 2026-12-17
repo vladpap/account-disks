@@ -68,6 +68,9 @@ describe('Telegram foundation smoke (issue #33)', () => {
           database,
           memberResolver: () => TEST_MEMBER,
           photoStorageDirectory: path.join(temporaryDirectory, 'photo-storage'),
+          // The data directory production resolves as path.dirname of
+          // the database path (ticket #68); the temp dir is that parent.
+          dataDirectory: temporaryDirectory,
           telegramClient,
           clock: fixedClock,
           logger: silentLogger,

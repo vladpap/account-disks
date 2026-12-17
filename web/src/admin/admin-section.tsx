@@ -18,6 +18,7 @@ import { JournalScreen } from './journal-screen.js';
 import { AdminReceiptRegistryScreen } from './receipts/receipt-registry-screen.js';
 import { ReceiptCardScreen } from './receipts/receipt-card-screen.js';
 import { ReferenceDataScreen } from './reference-data/reference-data-screen.js';
+import { SystemStatusScreen } from './system-status/system-status-screen.js';
 
 /**
  * The admin section frame (issue #48, spec #20): the routes under
@@ -34,11 +35,11 @@ import { ReferenceDataScreen } from './reference-data/reference-data-screen.js';
  * pattern (see screens/main-screen.tsx), not a scaffolded shell
  * template — web/AGENTS.md forbids the StyleX compiler. The landing
  * at the section root is the navigation: one row per registry entry
- * (admin-nav.ts), dense rows per the Astryx rule. The screens of
- * tickets #49–#55 are registered; the system-status screen (ticket
- * #57, shared with the backup mark of #68) is the one left. Any other
- * path inside the section returns to the landing, so a stale deep link
- * never dead-ends.
+ * (admin-nav.ts), dense rows per the Astryx rule. Every planned CRM
+ * screen is registered (tickets #49–#57, with the backup mark of #68
+ * on the system status), plus the card detail route of ticket #50.
+ * Any other path inside the section returns to the landing, so a
+ * stale deep link never dead-ends.
  */
 
 /** Props of the admin section frame. */
@@ -90,9 +91,16 @@ export function AdminSection({ apiClient }: AdminSectionProps) {
         path="journal"
         element={<JournalScreen apiClient={apiClient} />}
       />
-      {/* The remaining screen — the system status (ticket #57, shared
-          with the backup mark of #68) — registers here; every other
-          path (a stale deep link) returns to the section landing. */}
+      {/* The system-status screen (ticket #57): the outbox
+          notification statuses. Its card links point at
+          /admin/receipts/:receiptId, registered by ticket #50. */}
+      <Route
+        path="system-status"
+        element={<SystemStatusScreen apiClient={apiClient} />}
+      />
+      {/* Every planned CRM screen (#49–#57, with the backup mark of
+          #68 on the system status) is registered; every other path
+          (a stale deep link) returns to the section landing. */}
       <Route path="*" element={<Navigate to={ADMIN_SECTION_ROOT_PATH} replace />} />
     </Routes>
   );
