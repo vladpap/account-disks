@@ -11,6 +11,10 @@
  * `sensitiveLogs` option is enabled — this client never enables it. Every
  * grammY failure is mapped onto the library-free error hierarchy of
  * ./client.ts, so the rest of the application never imports grammY.
+ *
+ * Request bound (issue #69): every Bot API call is wrapped with a fetch
+ * timeout, so an unreachable Telegram fails as TelegramClientError instead
+ * of hanging the caller forever.
  */
 import { Bot, GrammyError, HttpError as GrammyHttpError, InputFile, type ApiClientOptions } from 'grammy';
 import {
@@ -31,6 +35,21 @@ const RATE_LIMIT_ERROR_CODE = 429;
 const DEFAULT_RATE_LIMIT_RETRY_AFTER_SECONDS = 5;
 
 /**
+ * Upper bound for a single Bot API request (issue #69).
+ *
+ * Telegram normally answers in well under two seconds; fifteen seconds is
+ * generous headroom for slow networks. Without this bound a network black
+ * hole (DNS resolves, TCP connections never establish) makes every call
+ * hang forever: fetch has no default timeout, the membership check would
+ * suspend instead of failing closed (issue #18, story 13), and the outbox
+ * worker's in-flight cycle — which stop() awaits — would stall shutdown.
+ * With the bound, an unreachable Telegram becomes a TelegramClientError:
+ * the resolver rejects the action (fail closed) and the sender leaves the
+ * row pending for a later attempt.
+ */
+const TELEGRAM_API_REQUEST_TIMEOUT_MS = 15_000;
+
+/**
  * getChatMember statuses that mean the user is in the chat.
  *
  * 'restricted' counts as membership: Bot API keeps restricted users in the
@@ -48,9 +67,43 @@ export interface GrammyTelegramClientOptions {
   /**
    * Advanced options for the underlying grammY API client. Production
    * leaves this unset; contract tests inject a fake `fetch` here so no
-   * test reaches real Telegram (decision #15).
+   * test reaches real Telegram (decision #15). Whatever fetch arrives
+   * here is wrapped with the request timeout below.
    */
   apiClientOptions?: ApiClientOptions;
+  /**
+   * Per-request timeout in milliseconds (issue #69). Defaults to
+   * TELEGRAM_API_REQUEST_TIMEOUT_MS; timeout tests inject a short value.
+   */
+  requestTimeoutMs?: number;
+}
+
+/**
+ * Wraps a fetch implementation so every Bot API request aborts after
+ * `timeoutMs` (issue #69).
+ *
+ * The abort signal travels with the request, so the underlying fetch is
+ * cancelled instead of leaking; a fetch that already carries a signal of
+ * its own gets both combined. A hung request surfaces as an AbortError,
+ * which toTelegramClientError maps onto TelegramClientError — callers keep
+ * their existing fail-closed and retry semantics (issue #18, stories 13
+ * and 17).
+ *
+ * @param underlyingFetch The fetch grammy would call (real or injected).
+ * @param timeoutMs Per-request bound in milliseconds.
+ * @returns A fetch with the same signature and the timeout applied.
+ */
+function createBoundedFetch(
+  underlyingFetch: typeof fetch,
+  timeoutMs: number,
+): typeof fetch {
+  return (input, init) => {
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const existingSignal = init?.signal;
+    const signal =
+      existingSignal == null ? timeoutSignal : AbortSignal.any([existingSignal, timeoutSignal]);
+    return underlyingFetch(input, { ...init, signal });
+  };
 }
 
 /**
@@ -60,13 +113,23 @@ export interface GrammyTelegramClientOptions {
  * nobody, ever (decision #5). Both operations target the configured group
  * chat, so callers cannot write to another chat by accident.
  *
- * @param options Bot token, group chat id, and optional advanced grammY
- *   client options (test seam only).
+ * @param options Bot token, group chat id, optional advanced grammY
+ *   client options (test seam), and an optional per-request timeout
+ *   override (issue #69; tests inject a short value).
  * @returns A TelegramClient whose failures are TelegramClientError
  *   instances (TelegramRateLimitedError for 429).
  */
 export function createGrammyTelegramClient(options: GrammyTelegramClientOptions): TelegramClient {
-  const bot = new Bot(options.botToken, { client: options.apiClientOptions });
+  // Issue #69: every request is bounded, including the fetch injected by
+  // contract tests — the wrapper is transparent for fetches that answer.
+  const requestTimeoutMs = options.requestTimeoutMs ?? TELEGRAM_API_REQUEST_TIMEOUT_MS;
+  const boundedFetch = createBoundedFetch(
+    options.apiClientOptions?.fetch ?? globalThis.fetch,
+    requestTimeoutMs,
+  );
+  const bot = new Bot(options.botToken, {
+    client: { ...options.apiClientOptions, fetch: boundedFetch },
+  });
 
   return {
     async isUserInGroupChat(telegramUserId: number): Promise<boolean> {
@@ -133,8 +196,35 @@ function toTelegramClientError(error: unknown): TelegramClientError {
       { cause: error },
     );
   }
+  // Issue #69: a request that exceeded the bound is aborted by
+  // createBoundedFetch. The abort can surface directly, or wrapped inside
+  // grammY's HttpError — which carries the underlying fetch failure in its
+  // `.error` property, not the standard `.cause` — so both shapes are
+  // checked and named as a timeout; logs then distinguish it from an
+  // unexpected failure. The message carries no request URL and no token
+  // (decision #16).
+  const underlyingFailure =
+    error instanceof GrammyHttpError
+      ? error.error
+      : error instanceof Error
+        ? error.cause
+        : undefined;
+  if (isAbortError(error) || isAbortError(underlyingFailure)) {
+    return new TelegramClientError('Telegram API request timed out', { cause: error });
+  }
   if (error instanceof GrammyHttpError) {
     return new TelegramClientError(`Telegram API request failed: ${error.message}`, { cause: error });
   }
   return new TelegramClientError('Unexpected Telegram client failure', { cause: error });
+}
+
+/**
+ * Tests a value for the DOM abort shape used by fetch cancellation
+ * (issue #69).
+ *
+ * @param value The caught value to classify.
+ * @returns True when the value is an Error named AbortError.
+ */
+function isAbortError(value: unknown): boolean {
+  return value instanceof Error && value.name === 'AbortError';
 }
