@@ -1,7 +1,7 @@
 /**
  * End-to-end notification flow tests (issue #38).
  *
- * This is the сквозной путь (end-to-end path) of the Telegram integration
+ * This is the end-to-end path of the Telegram integration
  * (issue #18): a card action through the HTTP API creates the outbox row
  * (issues #24/#25), and the outbox sender delivers it to the group chat as
  * exactly one message per event (issue #36, decision #5). The agreed test
