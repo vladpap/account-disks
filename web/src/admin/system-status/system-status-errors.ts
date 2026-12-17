@@ -4,12 +4,12 @@ import {
 } from '../../api/failure-copy.js';
 
 /**
- * The failure copy of the system-status screen (ticket #57).
+ * The failure copy of the system-status screen (tickets #57 and #68).
  *
- * The notifications read can fail — role (403), session (401), outage
+ * The screen's reads can fail — role (403), session (401), outage
  * (503), server error (500), or a network throw — and the screen must
- * never leak the server's English envelope text. The read has no
- * form-level rule codes of its own (unlike the intake or correction
+ * never leak the server's English envelope text. The reads have no
+ * form-level rule codes of their own (unlike the intake or correction
  * forms), so the record stays minimal: the shared skeleton already
  * maps the status fallbacks (401/403/503) and the network failure, and
  * this module contributes the screen's own generic wording for
@@ -18,13 +18,18 @@ import {
 
 /** The copy record the shared skeleton parameterizes on (FailureCopy). */
 export const SYSTEM_STATUS_FAILURE_COPY: FailureCopy = {
-  // No rule codes of its own: the endpoint answers only role, session,
+  // No rule codes of its own: the endpoints answer only role, session,
   // and outage failures, all covered by the skeleton's status fallbacks.
   messagesByCode: {},
   // A read has no form fields, so no validation detail paths exist.
   messagesByValidationPath: {},
-  /** Fallback for any ApiError without a known mapping (e.g. 500). */
-  genericFailureMessage: 'Не удалось загрузить статус уведомлений — повторите попытку',
+  /**
+   * Fallback for any ApiError without a known mapping (e.g. 500). The
+   * screen loads two reads (notifications and the backup mark, ticket
+   * #68), so the copy names the whole system status, not just the
+   * notifications.
+   */
+  genericFailureMessage: 'Не удалось загрузить системный статус — повторите попытку',
 };
 
 /**
