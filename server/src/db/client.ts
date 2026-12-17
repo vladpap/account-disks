@@ -3,13 +3,25 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
+import type { BetterSQLite3Database, BetterSQLiteTransaction } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
+import type { ExtractTablesWithRelations } from 'drizzle-orm/relations';
 import * as schema from './schema.js';
 import { seedFirstAdministrator } from './seed.js';
 
 /** Drizzle database instance typed with the full schema. */
 export type AppDatabase = BetterSQLite3Database<typeof schema>;
+
+/**
+ * A database handle queries can run on: either the full instance or the
+ * transaction scope drizzle hands to a transaction callback. Domain
+ * helpers that must run inside the intake transaction accept this type so
+ * the same function serves both contexts without casts.
+ */
+export type TransactionScope = BetterSQLiteTransaction<
+  typeof schema,
+  ExtractTablesWithRelations<typeof schema>
+>;
 
 /** An opened database plus the handles needed to inspect and close it. */
 export interface OpenedDatabase {

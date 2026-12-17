@@ -36,13 +36,29 @@ export function registerMemberAuthentication(app: FastifyInstance, memberResolve
 }
 
 /**
+ * Returns the authenticated member behind a request.
+ *
+ * Compose it in handlers that already run behind the requireMember guard to
+ * get a `Member` type instead of `Member | null`, without a cast; the throw
+ * is unreachable there and exists for standalone use.
+ *
+ * @param request The request to read the member from.
+ * @returns The authenticated member.
+ * @throws HttpError 401 "unauthenticated" when no member is resolved.
+ */
+export function requireAuthenticatedMember(request: FastifyRequest): Member {
+  if (request.member === null) {
+    throw new HttpError(401, 'unauthenticated', 'Telegram member is not authenticated');
+  }
+  return request.member;
+}
+
+/**
  * Route guard that rejects requests without an authenticated member.
  *
  * Compose it as a route-level preHandler: `preHandler: requireMember`.
  * Answers 401 with code "unauthenticated" through the unified error handler.
  */
 export const requireMember: preHandlerHookHandler = async (request) => {
-  if (request.member === null) {
-    throw new HttpError(401, 'unauthenticated', 'Telegram member is not authenticated');
-  }
+  requireAuthenticatedMember(request);
 };

@@ -10,6 +10,9 @@ import { openDatabase } from './db/client.js';
  * - DATABASE_PATH: SQLite file location (default DEFAULT_DATABASE_PATH,
  *   relative to the working directory; the parent directory is created
  *   if missing).
+ * - PHOTO_STORAGE_DIR: root directory the `photos/` tree lives under
+ *   (default DEFAULT_PHOTO_STORAGE_DIR, relative to the working
+ *   directory; created on first upload).
  * - ADMIN_TELEGRAM_ID: Telegram user id of the first administrator; when
  *   set, the database seed creates or promotes that user (src/db/seed.ts).
  * - ADMIN_FIRST_NAME: display name for the seeded administrator
@@ -18,6 +21,7 @@ import { openDatabase } from './db/client.js';
 
 const DEFAULT_PORT = 3000;
 const DEFAULT_DATABASE_PATH = 'data/disks.db';
+const DEFAULT_PHOTO_STORAGE_DIR = 'data/photos';
 
 /**
  * Reads the HTTP port from the environment and fails fast with a clear
@@ -44,6 +48,7 @@ const app = buildApp({
   // the Telegram-integration slice; until then no request resolves a member,
   // so protected routes answer 401 and public routes keep working.
   memberResolver: () => null,
+  photoStorageDirectory: process.env.PHOTO_STORAGE_DIR ?? DEFAULT_PHOTO_STORAGE_DIR,
 });
 
 try {

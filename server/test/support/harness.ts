@@ -5,6 +5,8 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../../src/app.js';
 import type { Member } from '../../src/auth/member.js';
 import { openDatabase, type AppDatabase, type OpenedDatabase } from '../../src/db/client.js';
+import { users } from '../../src/db/schema.js';
+import { FIXTURE_TIMESTAMP } from './fixtures.js';
 
 /** The test member substituted by default; tests may override it. */
 export const TEST_MEMBER: Member = { telegramUserId: 47110001, isAdmin: false };
@@ -38,10 +40,39 @@ export interface TestHarness {
   database: AppDatabase;
   /** Path to the temporary SQLite file backing this harness. */
   databasePath: string;
+  /**
+   * Root directory the `photos/` tree lives under for this harness; tests
+   * inspect uploaded files here. Removed together with the temp directory.
+   */
+  photoDirectory: string;
   /** Starts a real HTTP server on an ephemeral port; returns the base URL. */
   listen(): Promise<string>;
   /** Stops the application and releases all resources, including the database. */
   close(): Promise<void>;
+}
+
+/**
+ * Inserts the substituted member into the users table so write paths
+ * (projects.created_by, receipts.intake_author_id) pass their foreign keys.
+ * Production gets the same row from the Telegram-integration upsert; tests
+ * get it from the harness.
+ *
+ * @param database The harness database to insert into.
+ * @param member The member every request is authenticated as, or null.
+ */
+function seedHarnessMember(database: AppDatabase, member: Member | null): void {
+  if (member === null) {
+    return;
+  }
+  database
+    .insert(users)
+    .values({
+      telegramUserId: member.telegramUserId,
+      firstName: 'Test Member',
+      isAdmin: member.isAdmin,
+      createdAt: FIXTURE_TIMESTAMP,
+    })
+    .run();
 }
 
 /**
@@ -55,13 +86,16 @@ export function createTestHarness(options: TestHarnessOptions = {}): TestHarness
   const member = options.member === undefined ? TEST_MEMBER : options.member;
   const temporaryDirectory = mkdtempSync(path.join(tmpdir(), TEMPORARY_DIRECTORY_PREFIX));
   const databasePath = path.join(temporaryDirectory, 'test.db');
+  const photoDirectory = path.join(temporaryDirectory, 'photo-storage');
   const { database, close: closeDatabase } = openDatabase(databasePath);
-  const app = buildApp({ database, memberResolver: () => member });
+  seedHarnessMember(database, member);
+  const app = buildApp({ database, memberResolver: () => member, photoStorageDirectory: photoDirectory });
 
   return {
     app,
     database,
     databasePath,
+    photoDirectory,
     async listen() {
       await app.listen({ port: 0, host: '127.0.0.1' });
       const address = app.server.address();

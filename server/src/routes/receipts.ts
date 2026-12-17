@@ -1,0 +1,221 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { requireAuthenticatedMember, requireMember } from '../auth/middleware.js';
+import type { AppDatabase } from '../db/client.js';
+import { HttpError } from '../errors.js';
+import { createIntakeReceipt, getReceiptById } from '../domain/receipts.js';
+import { todayInMoscow } from '../domain/dates.js';
+import {
+  MAX_PHOTO_BYTES,
+  buildPhotoRelativePath,
+  detectImageFormat,
+  removePhotoFile,
+  savePhotoFile,
+} from '../domain/photos.js';
+import type { IntakeProjectSelector } from '../domain/projects.js';
+
+/**
+ * The receipt routes (issue #24): POST /api/receipts records an intake
+ * («поступление») from the mini app's short form; GET /api/receipts/:id
+ * reads one card back. Handover and the admin corrections arrive with
+ * their own tickets.
+ */
+
+/** Multipart part name that carries the photo file. */
+const PHOTO_FIELD_NAME = 'photo';
+
+/** The @fastify/multipart error code for a file over the configured limit. */
+const REQUEST_FILE_TOO_LARGE_CODE = 'FST_REQ_FILE_TOO_LARGE';
+
+/** Path-params schema for the card read route. */
+const receiptIdParamsSchema = z.object({
+  id: z.coerce.number().int().min(1),
+});
+
+/**
+ * Validation schema for the intake form fields. Multipart delivers every
+ * field as a string, so ids and the quantity are coerced; the project is
+ * referenced by exactly one of projectId (existing) or projectName (new).
+ */
+const intakeFormSchema = z
+  .object({
+    projectId: z.coerce.number().int().min(1).optional(),
+    projectName: z.string().trim().min(1).optional(),
+    mediaTypeId: z.coerce.number().int().min(1),
+    quantity: z.coerce.number().int().min(1),
+    naming: z.string().optional(),
+    intakeNote: z.string().optional(),
+  })
+  .refine((form) => (form.projectId === undefined) !== (form.projectName === undefined), {
+    message: 'Provide exactly one of projectId or projectName',
+  });
+
+/** The intake form fields after zod validation. */
+type ValidatedIntakeForm = z.infer<typeof intakeFormSchema>;
+
+/**
+ * Normalizes an optional text field: an absent or empty form field means
+ * "not provided" and stores as null, keeping the registry clean.
+ *
+ * @param value The raw form value, undefined when the field was absent.
+ * @returns The value to store, or null.
+ */
+function optionalTextToNullable(value: string | undefined): string | null {
+  return value === undefined || value === '' ? null : value;
+}
+
+/** A multipart request reduced to its text fields and the photo bytes. */
+interface IntakeMultipartForm {
+  /** Text fields keyed by part name; unknown names are ignored. */
+  fields: Record<string, string>;
+  /** The photo part bytes, or null when no photo part was sent. */
+  photoBytes: Buffer | null;
+}
+
+/** Reports whether an error is the multipart plugin's file-size error. */
+function isRequestFileTooLargeError(error: unknown): boolean {
+  return error instanceof Error && (error as { code?: unknown }).code === REQUEST_FILE_TOO_LARGE_CODE;
+}
+
+/**
+ * Consumes a multipart intake request into text fields plus photo bytes.
+ *
+ * Every part is consumed as it arrives (an unconsumed file stream would
+ * stall the parser). Exactly one photo part is allowed; a second one is a
+ * validation error. A file part that is not the photo is rejected: the form
+ * carries one photo and nothing else.
+ *
+ * @param request The incoming multipart request.
+ * @returns The collected fields and photo bytes.
+ * @throws HttpError 413 "photo_too_large" over the size limit;
+ *   400 "validation_failed" for extra file parts or duplicate photos.
+ */
+async function collectIntakeMultipartForm(request: FastifyRequest): Promise<IntakeMultipartForm> {
+  const fields: Record<string, string> = {};
+  const photoBuffers: Buffer[] = [];
+
+  try {
+    for await (const part of request.parts()) {
+      if (part.type === 'field') {
+        // A multipart text field is a string at runtime; the plugin types
+        // the value as unknown, so narrow it instead of trusting it.
+        if (typeof part.value !== 'string') {
+          throw new HttpError(400, 'validation_failed', `Field "${part.fieldname}" is not a text value`);
+        }
+        fields[part.fieldname] = part.value;
+        continue;
+      }
+      if (part.fieldname !== PHOTO_FIELD_NAME) {
+        throw new HttpError(400, 'validation_failed', `Unexpected file part "${part.fieldname}"`);
+      }
+      photoBuffers.push(await part.toBuffer());
+    }
+  } catch (error) {
+    if (isRequestFileTooLargeError(error)) {
+      throw new HttpError(413, 'photo_too_large', `Photo must be ${MAX_PHOTO_BYTES} bytes or smaller`);
+    }
+    throw error;
+  }
+
+  if (photoBuffers.length > 1) {
+    throw new HttpError(400, 'validation_failed', 'The intake form carries exactly one photo');
+  }
+  return { fields, photoBytes: photoBuffers[0] ?? null };
+}
+
+/**
+ * Builds the project selector from validated form fields.
+ *
+ * @param form The validated intake form.
+ * @returns The selector for the receipt domain operation.
+ * @throws If neither field is present (unreachable after the zod refine).
+ */
+function toIntakeProjectSelector(form: ValidatedIntakeForm): IntakeProjectSelector {
+  if (form.projectId !== undefined) {
+    return { kind: 'existing', projectId: form.projectId };
+  }
+  if (form.projectName !== undefined) {
+    return { kind: 'new', projectName: form.projectName };
+  }
+  throw new HttpError(400, 'validation_failed', 'Provide exactly one of projectId or projectName');
+}
+
+/**
+ * Registers the receipt routes (issue #24).
+ *
+ * POST /api/receipts records an intake from the short form: the project is
+ * resolved or created on the spot, the photo is stored under the month/uuid
+ * rule before the transaction, and the card, change-log entry, and outbox
+ * row are written in one transaction. The business date is «сегодня» in
+ * Europe/Moscow and the author is the authenticated member; both are set by
+ * the server, never taken from the form.
+ *
+ * GET /api/receipts/:id reads one card back. Soft-deleted cards are hidden
+ * from participants and shown to administrators (decision #3).
+ *
+ * Both routes require an authenticated member — participants and
+ * administrators alike.
+ *
+ * @param app The Fastify instance to register the routes on.
+ * @param database The Drizzle instance to query.
+ * @param photoStorageDirectory Root directory the `photos/` tree lives under.
+ */
+export function registerReceiptRoutes(
+  app: FastifyInstance,
+  database: AppDatabase,
+  photoStorageDirectory: string,
+): void {
+  app.post('/api/receipts', { preHandler: requireMember }, async (request, reply) => {
+    if (!request.isMultipart()) {
+      throw new HttpError(415, 'unsupported_media_type', 'Receipt intake expects a multipart/form-data request');
+    }
+
+    const { fields, photoBytes } = await collectIntakeMultipartForm(request);
+    const form = intakeFormSchema.parse(fields);
+
+    if (photoBytes === null) {
+      throw new HttpError(400, 'photo_required', 'A photo is required at intake');
+    }
+    const photoFormat = detectImageFormat(photoBytes);
+    if (photoFormat === null) {
+      throw new HttpError(400, 'photo_unsupported_type', 'Photo must be a jpeg or png image');
+    }
+
+    // One «now» per request: the business date stamps the card and selects
+    // the photo's year-month folder.
+    const intakeDate = todayInMoscow();
+    const photoPath = buildPhotoRelativePath(intakeDate, photoFormat);
+    savePhotoFile(photoStorageDirectory, photoPath, photoBytes);
+
+    try {
+      const card = createIntakeReceipt(database, {
+        project: toIntakeProjectSelector(form),
+        mediaTypeId: form.mediaTypeId,
+        quantity: form.quantity,
+        naming: optionalTextToNullable(form.naming),
+        intakeNote: optionalTextToNullable(form.intakeNote),
+        intakeDate,
+        photoPath,
+        author: requireAuthenticatedMember(request),
+      });
+      return reply.status(201).send(card);
+    } catch (error) {
+      // The transaction failed after the photo hit the disk: roll the file
+      // back so a rejected intake leaves no orphan behind.
+      removePhotoFile(photoStorageDirectory, photoPath);
+      throw error;
+    }
+  });
+
+  app.get('/api/receipts/:id', { preHandler: requireMember }, async (request, reply) => {
+    const { id } = receiptIdParamsSchema.parse(request.params);
+    const viewer = requireAuthenticatedMember(request);
+    const card = getReceiptById(database, id, viewer);
+    if (card === null) {
+      // Missing or hidden from this viewer (deleted, non-admin) — the same
+      // answer either way, so existence is not leaked (decision #3).
+      throw new HttpError(404, 'receipt_not_found', `Receipt ${id} does not exist`);
+    }
+    return reply.status(200).send(card);
+  });
+}

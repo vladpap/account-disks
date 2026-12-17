@@ -16,6 +16,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@fastify/multipart": "^10.1.10",
     "better-sqlite3": "^13.2.0",
     "drizzle-orm": "^0.45.0",
     "fastify": "^5.12.0",
