@@ -6,13 +6,31 @@ import { openDatabase } from './db/client.js';
  * application, and listens for HTTP requests.
  *
  * Environment:
- * - PORT: HTTP port to listen on (default 3000).
- * - DATABASE_PATH: SQLite file location (default data/disks.db, relative
- *   to the working directory; the parent directory is created if missing).
+ * - PORT: HTTP port to listen on (default DEFAULT_PORT).
+ * - DATABASE_PATH: SQLite file location (default DEFAULT_DATABASE_PATH,
+ *   relative to the working directory; the parent directory is created
+ *   if missing).
  */
 
-const port = Number(process.env.PORT ?? 3000);
-const databasePath = process.env.DATABASE_PATH ?? 'data/disks.db';
+const DEFAULT_PORT = 3000;
+const DEFAULT_DATABASE_PATH = 'data/disks.db';
+
+/**
+ * Reads the HTTP port from the environment and fails fast with a clear
+ * message on anything that is not a valid TCP port, instead of letting
+ * Fastify fail cryptically on a NaN port.
+ */
+function readPortFromEnvironment(): number {
+  const rawPort = process.env.PORT ?? String(DEFAULT_PORT);
+  const port = Number(rawPort);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    throw new Error(`PORT must be an integer between 1 and 65535, got "${rawPort}"`);
+  }
+  return port;
+}
+
+const port = readPortFromEnvironment();
+const databasePath = process.env.DATABASE_PATH ?? DEFAULT_DATABASE_PATH;
 
 const { database, close: closeDatabase } = openDatabase(databasePath);
 

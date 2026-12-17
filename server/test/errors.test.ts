@@ -1,19 +1,7 @@
 import { z } from 'zod';
 import { describe, expect, it } from 'vitest';
 import { HttpError } from '../src/errors.js';
-import { createTestHarness, type TestHarness } from './support/harness.js';
-
-/**
- * Runs one test against a fresh harness and always closes it afterwards.
- */
-async function withHarness(run: (harness: TestHarness) => Promise<void>): Promise<void> {
-  const harness = createTestHarness();
-  try {
-    await run(harness);
-  } finally {
-    await harness.close();
-  }
-}
+import { withHarness } from './support/harness.js';
 
 describe('unified error handling', () => {
   it('maps zod validation failures to 400 with structured details', async () => {

@@ -19,6 +19,29 @@ interface ErrorResponseBody {
 }
 
 /**
+ * Sends the structured error body with the given status.
+ *
+ * Every failure response in the application goes through this function, so
+ * clients always see `{ error: { code, message, details? } }`.
+ *
+ * @param reply The reply to send the error on.
+ * @param statusCode HTTP status code.
+ * @param code Machine-readable error code.
+ * @param message Human-readable explanation.
+ * @param details Optional per-field validation details.
+ */
+function sendError(
+  reply: FastifyReply,
+  statusCode: number,
+  code: string,
+  message: string,
+  details?: ValidationErrorDetail[],
+): void {
+  const body: ErrorResponseBody = { error: { code, message, details } };
+  reply.status(statusCode).send(body);
+}
+
+/**
  * Registers the unified error handling of the application.
  *
  * Every failure leaves the server as `{ error: { code, message, details? } }`
@@ -28,6 +51,12 @@ interface ErrorResponseBody {
  * - Fastify's own errors (bad JSON, payload too large, ...) keep their
  *   status and code;
  * - anything else is logged and hidden behind a generic 500.
+ *
+ * Routes validate request input with zod schemas (`schema.parse(request.body)`
+ * or `schema.parse(request.query)`); the resulting ZodError flows into this
+ * handler and becomes a 400. The foundation slice has no input-carrying
+ * route yet; domain routes adopt this pattern (see test/errors.test.ts for
+ * the end-to-end contract).
  *
  * Unknown routes answer with a structured 404 instead of Fastify's default.
  *
@@ -40,37 +69,26 @@ export function registerErrorHandling(app: FastifyInstance): void {
         path: issue.path.join('.'),
         message: issue.message,
       }));
-      const body: ErrorResponseBody = {
-        error: { code: 'validation_failed', message: 'Request validation failed', details },
-      };
-      return reply.status(400).send(body);
+      sendError(reply, 400, 'validation_failed', 'Request validation failed', details);
+      return;
     }
 
     if (error instanceof HttpError) {
-      const body: ErrorResponseBody = {
-        error: { code: error.code, message: error.message },
-      };
-      return reply.status(error.statusCode).send(body);
+      sendError(reply, error.statusCode, error.code, error.message);
+      return;
     }
 
     const statusCode = (error as FastifyError).statusCode;
     if (typeof statusCode === 'number') {
-      const code = (error as FastifyError).code ?? 'http_error';
-      const body: ErrorResponseBody = { error: { code, message: error.message } };
-      return reply.status(statusCode).send(body);
+      sendError(reply, statusCode, (error as FastifyError).code ?? 'http_error', error.message);
+      return;
     }
 
     request.log.error({ err: error }, 'Unhandled error');
-    const body: ErrorResponseBody = {
-      error: { code: 'internal_error', message: 'Internal server error' },
-    };
-    return reply.status(500).send(body);
+    sendError(reply, 500, 'internal_error', 'Internal server error');
   });
 
   app.setNotFoundHandler((request: FastifyRequest, reply: FastifyReply) => {
-    const body: ErrorResponseBody = {
-      error: { code: 'not_found', message: `Route ${request.method} ${request.url} not found` },
-    };
-    reply.status(404).send(body);
+    sendError(reply, 404, 'not_found', `Route ${request.method} ${request.url} not found`);
   });
 }

@@ -9,6 +9,9 @@ import { openDatabase } from '../../src/db/client.js';
 /** The test member substituted by default; tests may override it. */
 export const TEST_MEMBER: Member = { telegramUserId: 47110001, isAdmin: false };
 
+/** Prefix for temporary directories created by the harness and database tests. */
+export const TEMPORARY_DIRECTORY_PREFIX = 'account-disks-test-';
+
 /** Options for createTestHarness. */
 export interface TestHarnessOptions {
   /**
@@ -45,7 +48,7 @@ export interface TestHarness {
  */
 export function createTestHarness(options: TestHarnessOptions = {}): TestHarness {
   const member = options.member === undefined ? TEST_MEMBER : options.member;
-  const temporaryDirectory = mkdtempSync(path.join(tmpdir(), 'account-disks-test-'));
+  const temporaryDirectory = mkdtempSync(path.join(tmpdir(), TEMPORARY_DIRECTORY_PREFIX));
   const databasePath = path.join(temporaryDirectory, 'test.db');
   const { database, close: closeDatabase } = openDatabase(databasePath);
   const app = buildApp({ database, memberResolver: () => member });
@@ -67,4 +70,22 @@ export function createTestHarness(options: TestHarnessOptions = {}): TestHarness
       rmSync(temporaryDirectory, { recursive: true, force: true });
     },
   };
+}
+
+/**
+ * Runs one test against a fresh harness and always closes it afterwards.
+ *
+ * @param run The test body; receives the harness.
+ * @param options Harness options (e.g. a substituted member).
+ */
+export async function withHarness(
+  run: (harness: TestHarness) => Promise<void>,
+  options: TestHarnessOptions = {},
+): Promise<void> {
+  const harness = createTestHarness(options);
+  try {
+    await run(harness);
+  } finally {
+    await harness.close();
+  }
 }
