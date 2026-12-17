@@ -17,6 +17,7 @@ import { AdministratorsScreen } from './administrators/administrators-screen.js'
 import { JournalScreen } from './journal-screen.js';
 import { AdminReceiptRegistryScreen } from './receipts/receipt-registry-screen.js';
 import { ReferenceDataScreen } from './reference-data/reference-data-screen.js';
+import { SystemStatusScreen } from './system-status/system-status-screen.js';
 
 /**
  * The admin section frame (issue #48, spec #20): the routes under
@@ -81,6 +82,13 @@ export function AdminSection({ apiClient }: AdminSectionProps) {
       <Route
         path="journal"
         element={<JournalScreen apiClient={apiClient} />}
+      />
+      {/* The system-status screen (ticket #57): the outbox
+          notification statuses. Its card links point at
+          /admin/receipts/:receiptId, registered by ticket #50. */}
+      <Route
+        path="system-status"
+        element={<SystemStatusScreen apiClient={apiClient} />}
       />
       {/* The remaining screens of tickets #50–#57 register here; every
           other path (a registry row before its screen exists, a stale

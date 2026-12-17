@@ -178,3 +178,51 @@ export interface AdministratorSummary {
   /** Administrator flag; always true in this list (server contract). */
   readonly isAdmin: boolean;
 }
+
+/**
+ * The delivery status of a chat notification (ticket #57) —
+ * server/src/domain/system-status.ts (OutboxStatus), mirroring the
+ * outbox_status_valid CHECK. The words are the domain's own terms:
+ * GLOSSARY.md does not translate them, and the spec (story 21) names
+ * the statuses pending / sent / failed as they are.
+ */
+export type OutboxStatus = 'pending' | 'sent' | 'failed';
+
+/**
+ * The chat-notification event (ticket #57) — server/src/db/schema.ts
+ * (OutboxEvent): the three events the outbox carries (decision #5).
+ */
+export type OutboxEvent = 'intake' | 'handed_over' | 'own_media_handed_over';
+
+/**
+ * One chat notification of GET /api/system-status/notifications
+ * (ticket #57): the delivery bookkeeping (status, attempts, event,
+ * timestamps) plus the card reference — the receipt id to link back to
+ * and the project and media-type names joined server-side so the
+ * system-status screen renders without extra round trips.
+ *
+ * The interface extends Record<string, unknown> on purpose: the admin
+ * screen renders these rows directly into an Astryx Table, whose row
+ * generic requires an index signature (Astryx's documented row-type
+ * pattern). It is a UI constraint, not a server field — the server
+ * answer has exactly the fields below.
+ */
+export interface SystemStatusNotification extends Record<string, unknown> {
+  readonly id: number;
+  /** One of: intake, handed_over, own_media_handed_over (decision #5). */
+  readonly event: OutboxEvent;
+  /** One of: pending, sent, failed. */
+  readonly status: OutboxStatus;
+  /** Delivery attempts recorded for the row (issue #37). */
+  readonly attempts: number;
+  /** The card the notification belongs to; links to /admin/receipts/:receiptId. */
+  readonly receiptId: number;
+  /** Display name of the card's project (glossary: «Проект»). */
+  readonly projectName: string;
+  /** Name of the card's media type (glossary: «Носитель»). */
+  readonly mediaTypeName: string;
+  /** When the notification was queued, UTC ISO 8601. */
+  readonly createdAt: string;
+  /** When the sender delivered it, UTC ISO 8601; null while undelivered. */
+  readonly sentAt: string | null;
+}
