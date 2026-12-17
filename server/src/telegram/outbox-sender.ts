@@ -293,10 +293,12 @@ export function createOutboxSender(dependencies: OutboxSenderDependencies): Outb
   const sendPacer = createSendPacer();
 
   /**
-   * Persists the attempts counter right after a send attempt (issue #37).
-   * The counter is delivery state, so it is written to the database per
-   * attempt — a crash mid-retry-loop then resumes from the stored count
-   * instead of restarting the count from zero.
+   * Persists the attempts counter after a FAILED send attempt (issue #37).
+   * The counter is delivery state, so it is written to the database right
+   * away — a crash mid-retry-loop then resumes from the stored count
+   * instead of restarting the count from zero. A successful send does NOT
+   * call this: its attempts count travels with the `sent` bookkeeping
+   * written after delivery.
    *
    * @param outboxId The outbox row to update.
    * @param attempts The attempts count after this attempt.
@@ -306,12 +308,32 @@ export function createOutboxSender(dependencies: OutboxSenderDependencies): Outb
   };
 
   /**
+   * Runs the pacing gate before one send (issue #37, decision #9): waits
+   * out the gap the limits require, then records the attempt instant. The
+   * gate runs before EVERY attempt — event messages, 429 retries, and the
+   * accounting-group notice alike — so no path around the limits exists.
+   */
+  const waitForPacingGate = async (): Promise<void> => {
+    const pacingWaitMs = sendPacer.waitMillisecondsBeforeNextSend(clock.now());
+    if (pacingWaitMs > 0) {
+      await senderWait.pause(pacingWaitMs);
+    }
+    sendPacer.recordSendAttempt(clock.now());
+  };
+
+  /**
    * Sends the final-non-delivery notice to the accounting group
    * (issue #37, product-owner decision 17.12.2026). The notice travels to
    * the same group chat as the events, so it passes the same pacing gate
-   * and counts against the same limits. It is best-effort: the event row
-   * is already `failed`, and a failed notice is logged, never retried —
-   * retrying would spin the drain on a dead notification.
+   * and counts against the same limits.
+   *
+   * The notice is best-effort — the accepted limitation recorded in the
+   * spec review (user story 21 caveat): it is sent exactly once through
+   * the paced path and is NEVER retried when the send fails; a failed
+   * notice is only logged, because retrying would spin the drain on a dead
+   * notification. Nothing is lost either way: the event row is already
+   * `failed` and stays visible in the outbox data, so the final state can
+   * be seen even when the notice never arrived.
    *
    * @param row The finalized outbox row.
    * @param event The row's event, already narrowed to OutboxEvent.
@@ -327,11 +349,7 @@ export function createOutboxSender(dependencies: OutboxSenderDependencies): Outb
       outboxId: row.id,
       attempts,
     });
-    const pacingWaitMs = sendPacer.waitMillisecondsBeforeNextSend(clock.now());
-    if (pacingWaitMs > 0) {
-      await senderWait.pause(pacingWaitMs);
-    }
-    sendPacer.recordSendAttempt(clock.now());
+    await waitForPacingGate();
     try {
       await telegramClient.sendTextMessage(notice);
       logger.info(
@@ -374,15 +392,9 @@ export function createOutboxSender(dependencies: OutboxSenderDependencies): Outb
     while (attemptsUsed < MAX_SEND_ATTEMPTS) {
       attemptsUsed += 1;
 
-      // Pacing gate (issue #37, decision #9): wait out the gap the limits
-      // require before this send, then record the attempt instant. The
-      // gate runs before EVERY attempt — 429 retries included — so no
-      // path around the limits exists.
-      const pacingWaitMs = sendPacer.waitMillisecondsBeforeNextSend(clock.now());
-      if (pacingWaitMs > 0) {
-        await senderWait.pause(pacingWaitMs);
-      }
-      sendPacer.recordSendAttempt(clock.now());
+      // Pacing gate (issue #37, decision #9) before EVERY attempt — 429
+      // retries included — so no path around the limits exists.
+      await waitForPacingGate();
 
       try {
         // Photo present: upload it from its absolute local path (decision

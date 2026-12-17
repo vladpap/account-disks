@@ -4,7 +4,8 @@
  * The mini app sends `Telegram.WebApp.initData` — a query string of fields
  * signed by Telegram — with every request. This module holds the pure
  * verification pieces (issue #18, decision #10, verified against the
- * official documentation in docs/research/mini-app-initdata.md):
+ * official documentation recorded on branch research/mini-app-initdata:
+ * docs/research/mini-app-initdata.md):
  * - the `data_check_string` built from all fields except `hash`, sorted
  *   alphabetically as `key=value` lines joined with 0x0A;
  * - the secret key: HMAC-SHA-256 of the bot token with the constant string

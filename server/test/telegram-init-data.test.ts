@@ -5,7 +5,8 @@
  * Testing Decisions: "unit tests only for pure functions: building
  * data_check_string and HMAC-SHA-256 verification, the auth_date freshness
  * boundary"). The expected values come from an independent source of truth:
- * the algorithm verified against the official Telegram documentation in
+ * the algorithm verified against the official Telegram documentation
+ * recorded on branch research/mini-app-initdata:
  * docs/research/mini-app-initdata.md, with the known-answer vector computed
  * outside the application (Python hmac/hashlib), so the tests pin the
  * key/message order and the encoding instead of recomputing them the way
@@ -22,7 +23,8 @@ import {
 } from '../src/telegram/init-data.js';
 
 /**
- * The field set of the known-answer vector (issue #10 research doc §3):
+ * The field set of the known-answer vector (issue #10, branch
+ * research/mini-app-initdata: docs/research/mini-app-initdata.md, §3):
  * the official example layout with auth_date, query_id, and user fields.
  */
 const KNOWN_ANSWER_FIELDS: ReadonlyMap<string, string> = new Map([

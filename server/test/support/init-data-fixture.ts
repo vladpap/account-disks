@@ -22,7 +22,10 @@ const TEST_QUERY_ID = 'AAHdFAoDAAAAAAAAAAQBEg';
 
 /** The mini app user a test initData identifies. */
 export interface TestInitDataUser {
-  /** Telegram user id, the stable identity (research doc §2). */
+  /**
+   * Telegram user id, the stable identity (WebAppUser.id; branch
+   * research/mini-app-initdata: docs/research/mini-app-initdata.md, §2).
+   */
   telegramUserId: number;
   /** Display name; the users table requires it (schema.ts). */
   firstName: string;
@@ -70,8 +73,9 @@ export function buildTestInitData(options: BuildTestInitDataOptions): string {
   };
 
   // The data check string: sorted key=value lines joined with 0x0A, hash
-  // excluded — the official algorithm (research doc §3), recomputed here
-  // from scratch instead of imported from the module under test.
+  // excluded — the official algorithm (branch research/mini-app-initdata:
+  // docs/research/mini-app-initdata.md, §3), recomputed here from scratch
+  // instead of imported from the module under test.
   const dataCheckString = Object.entries(fields)
     .sort(([leftKey], [rightKey]) => (leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0))
     .map(([key, value]) => `${key}=${value}`)
