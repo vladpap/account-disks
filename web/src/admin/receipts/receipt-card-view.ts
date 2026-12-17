@@ -17,8 +17,8 @@
  * disagree about a card's state; every business date rides through
  * formatBusinessDate (the single pure seam where a business date
  * becomes display text); a field the card does not have shows the
- * em-dash placeholder, the same convention the registry rows use
- * (receipt-registry-rows.ts).
+ * shared em-dash placeholder (format/missing-field-placeholder.ts),
+ * the same constant the registry rows and the journal use.
  *
  * Values outside the server's contracts (an invalid business date, a
  * card from which no status can be derived) are contract breaches the
@@ -29,15 +29,8 @@
 
 import type { ReceiptCardDetail } from '../../api/types.js';
 import { formatBusinessDate } from '../../format/business-date.js';
+import { MISSING_FIELD_PLACEHOLDER } from '../../format/missing-field-placeholder.js';
 import { isReceiptHandedOver, isReceiptInStock } from '../../screens/project-segments.js';
-
-/**
- * The placeholder for a field the card does not have: own media has no
- * intake, an in-stock card has no handover, a card without именование
- * or note shows the dash instead of an empty row. The same convention
- * as the registry rows' missing dates (receipt-registry-rows.ts).
- */
-export const MISSING_FIELD_PLACEHOLDER = '—';
 
 /**
  * The status labels, the GLOSSARY.md terms «В наличии» / «Отдан

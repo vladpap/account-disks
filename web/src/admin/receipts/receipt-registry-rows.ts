@@ -23,6 +23,7 @@
 
 import type { ReceiptListItem } from '../../api/types.js';
 import { formatBusinessDate } from '../../format/business-date.js';
+import { MISSING_FIELD_PLACEHOLDER } from '../../format/missing-field-placeholder.js';
 
 /**
  * The marker the screen shows on a deleted card's row (GLOSSARY.md
@@ -57,9 +58,6 @@ export interface AdminReceiptRowContext {
   readonly mediaTypeName: string;
 }
 
-/** The placeholder for a business date the card does not have. */
-const MISSING_DATE_PLACEHOLDER = '—';
-
 /**
  * Builds the display lines of one admin registry row.
  *
@@ -77,10 +75,12 @@ export function buildAdminReceiptRowView(
 ): AdminReceiptRowView {
   const typeAndQuantity = `${context.mediaTypeName} · ${receipt.quantity} шт.`;
   const intakeDateText =
-    receipt.intakeDate === null ? MISSING_DATE_PLACEHOLDER : formatBusinessDate(receipt.intakeDate);
+    receipt.intakeDate === null
+      ? MISSING_FIELD_PLACEHOLDER
+      : formatBusinessDate(receipt.intakeDate);
   const handoverDateText =
     receipt.handoverDate === null
-      ? MISSING_DATE_PLACEHOLDER
+      ? MISSING_FIELD_PLACEHOLDER
       : formatBusinessDate(receipt.handoverDate);
 
   return {

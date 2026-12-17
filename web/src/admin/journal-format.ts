@@ -28,9 +28,7 @@
 
 import type { ChangeLogAction, ChangeLogEntry } from '../api/types.js';
 import { formatInstantForAdminDisplay } from '../format/instant-display.js';
-
-/** The stand-in for a field value that is null (a field was emptied). */
-const EMPTY_FIELD_DISPLAY = '—';
+import { MISSING_FIELD_PLACEHOLDER } from '../format/missing-field-placeholder.js';
 
 /**
  * The Russian label of every journal action. The union is the server
@@ -141,7 +139,7 @@ function displayValueOf(
   referenceNames: ChangeLogReferenceNames,
 ): string {
   if (value === null) {
-    return EMPTY_FIELD_DISPLAY;
+    return MISSING_FIELD_PLACEHOLDER;
   }
   if (field === 'mediaTypeId') {
     return referenceNames.mediaTypeNameById.get(Number(value)) ?? value;
