@@ -18,14 +18,6 @@ import type { SenderWait } from './telegram/sender-wait.js';
 declare module 'fastify' {
   interface FastifyInstance {
     /**
-     * The injected Telegram client (issue #33). Decorated so the Telegram
-     * slices of issue #18 (#34–#37) and the integration tests can reach
-     * the very instance the application was built with.
-     */
-    telegramClient: TelegramClient;
-    /** The injected clock (issue #33); same reasoning as telegramClient. */
-    clock: Clock;
-    /**
      * The outbox sender worker (issue #36). Built here from the injected
      * dependencies and decorated so the production entry point can drive
      * its drain loop and the integration tests can call runCycle directly.
@@ -82,11 +74,12 @@ export interface AppDependencies {
  * parser and the route maps it to the stable "photo_too_large" code.
  *
  * The Telegram client and the clock join the composition here (issue #33):
- * they are injected like every other dependency, decorated on the instance
- * for later slices, and never constructed inside the application. The
- * outbox sender worker (issue #36) is the one subsystem built FROM those
- * dependencies here, because it needs the database, the client, the photo
- * root, the clock, and the logger together.
+ * they are injected like every other dependency through AppDependencies and
+ * never constructed inside the application. The outbox sender worker
+ * (issue #36) is the one subsystem built FROM those dependencies here,
+ * because it needs the database, the client, the photo root, the clock, and
+ * the logger together; it is the one dependency decorated on the instance,
+ * because the production entry point and the tests drive it directly.
  *
  * @param dependencies Environment services injected into the application.
  * @returns A configured Fastify instance, not yet listening.
@@ -100,8 +93,6 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
   const app = Fastify({ loggerInstance: dependencies.logger });
   registerErrorHandling(app);
   registerMemberAuthentication(app, dependencies.memberResolver);
-  app.decorate('telegramClient', dependencies.telegramClient);
-  app.decorate('clock', dependencies.clock);
   // The outbox sender worker (issue #36) is built here from the injected
   // dependencies — the single composition point — so both production and
   // the test harness get the same worker. It performs no I/O on creation;
