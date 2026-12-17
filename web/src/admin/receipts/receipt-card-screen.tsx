@@ -26,6 +26,7 @@ import {
   type ReceiptCardScreenData,
 } from './receipt-card-data.js';
 import { buildReceiptCardDetailView } from './receipt-card-view.js';
+import { ReceiptEditAction } from './receipt-edit/receipt-edit-action.js';
 import { DELETED_MARKER_LABEL } from './receipt-registry-rows.js';
 
 /**
@@ -256,6 +257,13 @@ export function ReceiptCardScreen({ apiClient }: ReceiptCardScreenProps) {
                 action affordances here — «Исправить» (#51),
                 «Удалить»/«Восстановить» (#52), «Заменить фото» (#56).
                 Issue #50 is read-only and leaves the slot empty. */}
+            {/* Ticket #51: the «Исправить» correction action; onSaved
+                wires the screen's refetch — the save ritual's bus emit
+                refetches this screen through useScreenData as well, and
+                the two signals batch into one refetch. */}
+            {foundData !== null ? (
+              <ReceiptEditAction apiClient={apiClient} card={foundData.card} onSaved={retry} />
+            ) : null}
           </HStack>
         </LayoutHeader>
       }
