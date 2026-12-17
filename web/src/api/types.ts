@@ -13,6 +13,7 @@
  *   + authorName; the server mirrors of domain/receipts.ts)
  * - MediaTypeSummary ← server/src/routes/media-types.ts (MediaTypeSummary)
  * - InStockCounter, ReceiptListResponse ← server/src/routes/receipts.ts
+ * - AdministratorSummary ← server/src/domain/administrators.ts (issue #55)
  * - ChangeLogEntry ← server/src/domain/change-log.ts (issue #53; the
  *   journal and the card history share the shape)
  *
@@ -161,4 +162,19 @@ export interface ChangeLogEntry {
   readonly oldValue: string | null;
   /** «Стало» — the field value after an edit; null unless a field was edited. */
   readonly newValue: string | null;
+}
+
+/**
+ * One row of GET /api/admins (ticket #55, spec #20), ordered by
+ * telegramUserId — the administrator list the «Администраторы» screen
+ * manages. Mirrors AdministratorSummary in
+ * server/src/domain/administrators.ts.
+ */
+export interface AdministratorSummary {
+  /** Telegram user id; the identifier the revoke route takes. */
+  readonly telegramUserId: number;
+  /** Display name stored on the users row. */
+  readonly firstName: string;
+  /** Administrator flag; always true in this list (server contract). */
+  readonly isAdmin: boolean;
 }
