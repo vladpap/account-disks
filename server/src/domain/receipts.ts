@@ -157,20 +157,42 @@ function requireValidQuantity(quantity: number): void {
 }
 
 /**
+ * One immutable change-log row to write (glossary: «журнал изменений»).
+ *
+ * Lifecycle actions (created, handed_over, deleted, restored,
+ * photo_replaced) leave the per-field values null; the 'edited' action
+ * carries one row per changed field with the «было → стало» values.
+ */
+export interface ChangeLogEntry {
+  /** The card the entry belongs to. */
+  receiptId: number;
+  /** UTC, ISO 8601 — the moment of the action. */
+  timestampUtc: string;
+  /** Telegram user id of the member the action is attributed to. */
+  authorId: number;
+  /** The lifecycle action being recorded. */
+  action: ChangeLogAction;
+  /** Field name for 'edited' ('photo' for 'photo_replaced'); null otherwise. */
+  field?: string | null;
+  /** Previous value as text for 'edited'; null otherwise. */
+  oldValue?: string | null;
+  /** New value as text for 'edited'; null otherwise. */
+  newValue?: string | null;
+}
+
+/**
  * Writes one immutable change-log entry (glossary: «журнал изменений»).
  *
- * Every card action records exactly one entry in the same transaction as
- * the action itself (docs/data-model.md lifecycle). Lifecycle entries
- * (created, handed_over, ...) carry no per-field values; those arrive with
- * the admin-corrections slice.
+ * Every card action records its entry (or entries — one per changed field
+ * for admin corrections) in the same transaction as the action itself
+ * (docs/data-model.md lifecycle). The log is INSERT-only: this module and
+ * the change-log domain module never update or delete rows.
  *
  * @param database The transaction scope to work in.
- * @param entry The entry's receipt, timestamp (UTC), author, and action.
+ * @param entry The entry's receipt, timestamp (UTC), author, action, and
+ *   optional per-field «было → стало» values.
  */
-function insertChangeLogEntry(
-  database: TransactionScope,
-  entry: { receiptId: number; timestampUtc: string; authorId: number; action: ChangeLogAction },
-): void {
+export function insertChangeLogEntry(database: TransactionScope, entry: ChangeLogEntry): void {
   database
     .insert(changeLog)
     .values({
@@ -178,9 +200,9 @@ function insertChangeLogEntry(
       timestamp: entry.timestampUtc,
       authorId: entry.authorId,
       action: entry.action,
-      field: null,
-      oldValue: null,
-      newValue: null,
+      field: entry.field ?? null,
+      oldValue: entry.oldValue ?? null,
+      newValue: entry.newValue ?? null,
     })
     .run();
 }
