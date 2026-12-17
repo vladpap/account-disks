@@ -71,6 +71,8 @@ export function buildPhotoRelativePath(intakeDate: string, format: ImageFormat):
  * @param relativePath The `photos/<year-month>/<uuid>.<ext>` path from
  *   buildPhotoRelativePath.
  * @param bytes The validated photo bytes.
+ * @throws The underlying fs error when the write fails (disk full, no
+ *   permission); the unified error handler answers 500.
  */
 export function savePhotoFile(storageRoot: string, relativePath: string, bytes: Buffer): void {
   const absolutePath = path.join(storageRoot, relativePath);
@@ -86,6 +88,9 @@ export function savePhotoFile(storageRoot: string, relativePath: string, bytes: 
  *
  * @param storageRoot Absolute directory the `photos/` tree lives under.
  * @param relativePath The relative path returned by buildPhotoRelativePath.
+ * @throws The underlying fs error when removal fails for a reason other than
+ *   the file being absent; callers treating this as best-effort cleanup
+ *   should not let it mask the original failure.
  */
 export function removePhotoFile(storageRoot: string, relativePath: string): void {
   rmSync(path.join(storageRoot, relativePath), { force: true });

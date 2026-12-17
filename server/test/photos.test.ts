@@ -4,6 +4,7 @@ import {
   buildPhotoRelativePath,
   detectImageFormat,
 } from '../src/domain/photos.js';
+import { MINIMAL_JPEG_BYTES, MINIMAL_PNG_BYTES } from './support/fixtures.js';
 
 /**
  * Photo rules at intake (issue #24, docs/data-model.md): only jpeg and png
@@ -12,19 +13,13 @@ import {
  * with the month taken from the business (Moscow) intake date.
  */
 
-/** First bytes of a real JPEG file (JFIF and Exif variants share FF D8 FF). */
-const JPEG_HEADER = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
-
-/** First bytes of a real PNG file (the full 8-byte PNG signature). */
-const PNG_HEADER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-
 describe('detectImageFormat', () => {
   it('recognizes a jpeg file by its signature', () => {
-    expect(detectImageFormat(Buffer.concat([JPEG_HEADER, Buffer.from('rest of the file')]))).toBe('jpeg');
+    expect(detectImageFormat(MINIMAL_JPEG_BYTES)).toBe('jpeg');
   });
 
   it('recognizes a png file by its signature', () => {
-    expect(detectImageFormat(Buffer.concat([PNG_HEADER, Buffer.from([0x00, 0x01, 0x02])]))).toBe('png');
+    expect(detectImageFormat(MINIMAL_PNG_BYTES)).toBe('png');
   });
 
   it('rejects a gif file', () => {
@@ -40,7 +35,7 @@ describe('detectImageFormat', () => {
   });
 
   it('rejects a buffer shorter than any signature', () => {
-    expect(detectImageFormat(Buffer.from([0xff, 0xd8]))).toBeNull();
+    expect(detectImageFormat(MINIMAL_JPEG_BYTES.subarray(0, 2))).toBeNull();
   });
 });
 

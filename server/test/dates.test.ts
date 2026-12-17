@@ -50,7 +50,7 @@ const MOSCOW_DATE_CASES: MoscowDateCase[] = [
   {
     instantUtc: '2014-10-25T21:00:00Z',
     expectedMoscowDate: '2014-10-26',
-    note: 'hours after the fall-back, permanent UTC+3 era begins',
+    note: 'hour before the 22:00Z fall-back; local 01:00 still on the UTC+4 offset',
   },
   {
     instantUtc: '2011-03-26T20:59:59Z',

@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
+import type { ReceiptCard } from '../src/domain/receipts.js';
 import { receipts } from '../src/db/schema.js';
-import { seededDiskTypeId } from './support/fixtures.js';
+import {
+  FIXTURE_TIMESTAMP,
+  buildIntakeForm,
+  seededDiskTypeId,
+} from './support/fixtures.js';
 import { ADMINISTRATOR_MEMBER, TEST_MEMBER, withHarness } from './support/harness.js';
 
 /**
@@ -9,38 +14,25 @@ import { ADMINISTRATOR_MEMBER, TEST_MEMBER, withHarness } from './support/harnes
  * a successful intake. Visibility follows decision #3: softly deleted cards
  * are invisible to participants and visible to administrators.
  */
-
-/** The card body shape the API answers with. */
-interface ReadCard {
-  id: number;
-  kind: string;
-  quantity: number;
-  projectId: number;
-  photoPath: string | null;
-}
-
-/** First bytes of a real JPEG file; the server validates the signature. */
-const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
-
 describe('receipt read (GET /api/receipts/:id)', () => {
   it('returns the card recorded by a successful intake', async () => {
     await withHarness(async (harness) => {
-      const form = new FormData();
-      form.append('projectName', 'Альфа');
-      form.append('mediaTypeId', String(seededDiskTypeId(harness.database)));
-      form.append('quantity', '2');
-      form.append('photo', new Blob([JPEG_BYTES], { type: 'image/jpeg' }), 'photo.jpg');
+      const form = buildIntakeForm({
+        projectName: 'Альфа',
+        mediaTypeId: seededDiskTypeId(harness.database),
+        quantity: 2,
+      });
       const createResponse = await harness.app.inject({
         method: 'POST',
         url: '/api/receipts',
         payload: form,
       });
       expect(createResponse.statusCode).toBe(201);
-      const created = createResponse.json();
+      const created = createResponse.json() as ReceiptCard;
 
       const readResponse = await harness.app.inject({
         method: 'GET',
-        url: `/api/receipts/${(created as ReadCard).id}`,
+        url: `/api/receipts/${created.id}`,
       });
 
       expect(readResponse.statusCode).toBe(200);
@@ -89,23 +81,23 @@ describe('receipt read (GET /api/receipts/:id)', () => {
 
   it('hides a softly deleted card from participants', async () => {
     await withHarness(async (harness) => {
-      const form = new FormData();
-      form.append('projectName', 'Альфа');
-      form.append('mediaTypeId', String(seededDiskTypeId(harness.database)));
-      form.append('quantity', '1');
-      form.append('photo', new Blob([JPEG_BYTES], { type: 'image/jpeg' }), 'photo.jpg');
+      const form = buildIntakeForm({
+        projectName: 'Альфа',
+        mediaTypeId: seededDiskTypeId(harness.database),
+        quantity: 1,
+      });
       const createResponse = await harness.app.inject({
         method: 'POST',
         url: '/api/receipts',
         payload: form,
       });
-      const cardId = (createResponse.json() as ReadCard).id;
+      const cardId = (createResponse.json() as ReceiptCard).id;
 
       // Soft-delete the card (decision #3). deletedBy just references an
       // existing user; the test is about visibility, not who deleted.
       harness.database
         .update(receipts)
-        .set({ deletedAt: '2026-12-17T10:00:00.000Z', deletedBy: TEST_MEMBER.telegramUserId })
+        .set({ deletedAt: FIXTURE_TIMESTAMP, deletedBy: TEST_MEMBER.telegramUserId })
         .where(eq(receipts.id, cardId))
         .run();
 
@@ -121,21 +113,21 @@ describe('receipt read (GET /api/receipts/:id)', () => {
 
   it('shows a softly deleted card to an administrator', async () => {
     await withHarness(async (harness) => {
-      const form = new FormData();
-      form.append('projectName', 'Альфа');
-      form.append('mediaTypeId', String(seededDiskTypeId(harness.database)));
-      form.append('quantity', '1');
-      form.append('photo', new Blob([JPEG_BYTES], { type: 'image/jpeg' }), 'photo.jpg');
+      const form = buildIntakeForm({
+        projectName: 'Альфа',
+        mediaTypeId: seededDiskTypeId(harness.database),
+        quantity: 1,
+      });
       const createResponse = await harness.app.inject({
         method: 'POST',
         url: '/api/receipts',
         payload: form,
       });
-      const cardId = (createResponse.json() as ReadCard).id;
+      const cardId = (createResponse.json() as ReceiptCard).id;
 
       harness.database
         .update(receipts)
-        .set({ deletedAt: '2026-12-17T10:00:00.000Z', deletedBy: ADMINISTRATOR_MEMBER.telegramUserId })
+        .set({ deletedAt: FIXTURE_TIMESTAMP, deletedBy: ADMINISTRATOR_MEMBER.telegramUserId })
         .where(eq(receipts.id, cardId))
         .run();
 
@@ -145,7 +137,7 @@ describe('receipt read (GET /api/receipts/:id)', () => {
       });
 
       expect(response.statusCode).toBe(200);
-      expect((response.json() as ReadCard).id).toBe(cardId);
+      expect((response.json() as ReceiptCard).id).toBe(cardId);
     }, { member: ADMINISTRATOR_MEMBER });
   });
 });

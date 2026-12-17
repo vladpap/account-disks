@@ -54,14 +54,16 @@ const intakeFormSchema = z
 type ValidatedIntakeForm = z.infer<typeof intakeFormSchema>;
 
 /**
- * Normalizes an optional text field: an absent or empty form field means
- * "not provided" and stores as null, keeping the registry clean.
+ * Normalizes an optional text field: an absent, empty, or whitespace-only
+ * form field means "not provided" and stores as null; a provided value
+ * stores trimmed, matching how projectName is trimmed at validation.
  *
  * @param value The raw form value, undefined when the field was absent.
- * @returns The value to store, or null.
+ * @returns The trimmed value to store, or null.
  */
 function optionalTextToNullable(value: string | undefined): string | null {
-  return value === undefined || value === '' ? null : value;
+  const trimmed = value?.trim();
+  return trimmed === undefined || trimmed === '' ? null : trimmed;
 }
 
 /** A multipart request reduced to its text fields and the photo bytes. */
@@ -201,8 +203,14 @@ export function registerReceiptRoutes(
       return reply.status(201).send(card);
     } catch (error) {
       // The transaction failed after the photo hit the disk: roll the file
-      // back so a rejected intake leaves no orphan behind.
-      removePhotoFile(photoStorageDirectory, photoPath);
+      // back so a rejected intake leaves no orphan behind. Cleanup is
+      // best-effort — a failing removal must not mask the original error;
+      // an orphan file is recoverable, a hidden cause is not.
+      try {
+        removePhotoFile(photoStorageDirectory, photoPath);
+      } catch {
+        // Intentionally swallowed; see the comment above.
+      }
       throw error;
     }
   });

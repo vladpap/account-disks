@@ -81,6 +81,70 @@ export function seededDiskTypeId(database: AppDatabase): number {
   return seededDisk.id;
 }
 
+/**
+ * Minimal bytes with a valid JPEG file signature. The server validates the
+ * signature (docs/data-model.md), not the image content, so a signature-
+ * prefixed buffer is a legitimate test photo.
+ */
+export const MINIMAL_JPEG_BYTES = Buffer.concat([
+  Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]),
+  Buffer.from('minimal jpeg payload'),
+]);
+
+/** Minimal bytes with a valid PNG file signature. */
+export const MINIMAL_PNG_BYTES = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.from('minimal png payload'),
+]);
+
+/** Options for the shared intake form builder. */
+export interface IntakeFormOptions {
+  /** New project name; mutually exclusive with projectId. */
+  projectName?: string;
+  /** Existing project id; mutually exclusive with projectName. */
+  projectId?: number;
+  /** Media type id from the reference list; required. */
+  mediaTypeId: number;
+  /** Batch size; required. */
+  quantity: number;
+  /**
+   * Photo blob to attach; defaults to a minimal jpeg. Pass null to omit the
+   * photo part entirely (the "photo required" case).
+   */
+  photo?: Blob | null;
+  /** Extra form fields, e.g. naming, intakeNote, or probe fields. */
+  extraFields?: Record<string, string>;
+}
+
+/**
+ * Builds a multipart intake form body for the receipt routes.
+ *
+ * @param options The form fields and optional photo.
+ * @returns A FormData body ready for app.inject.
+ */
+export function buildIntakeForm(options: IntakeFormOptions): FormData {
+  const form = new FormData();
+  if (options.projectName !== undefined) {
+    form.append('projectName', options.projectName);
+  }
+  if (options.projectId !== undefined) {
+    form.append('projectId', String(options.projectId));
+  }
+  form.append('mediaTypeId', String(options.mediaTypeId));
+  form.append('quantity', String(options.quantity));
+  const photo =
+    options.photo === undefined
+      ? new Blob([MINIMAL_JPEG_BYTES], { type: 'image/jpeg' })
+      : options.photo;
+  if (photo !== null) {
+    form.append('photo', photo, 'photo.jpg');
+  }
+  for (const [fieldName, value] of Object.entries(options.extraFields ?? {})) {
+    form.append(fieldName, value);
+  }
+  return form;
+}
+
 /** Ids of the rows insertFixtureRows places in the database. */
 export interface FixtureRows {
   /** Telegram user id of the fixture user. */

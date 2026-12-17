@@ -144,26 +144,27 @@ export function createIntakeReceipt(database: AppDatabase, command: CreateIntake
       throw new HttpError(400, 'media_type_not_found', `Media type ${command.mediaTypeId} does not exist`);
     }
 
-    const insertResult = tx
-      .insert(receipts)
-      .values({
-        kind: 'intake',
-        mediaTypeId: command.mediaTypeId,
-        quantity: command.quantity,
-        projectId,
-        naming: command.naming,
-        intakeDate: command.intakeDate,
-        intakeAuthorId: command.author.telegramUserId,
-        intakeNote: command.intakeNote,
-        handoverDate: null,
-        handoverAuthorId: null,
-        handoverNote: null,
-        photoPath: command.photoPath,
-        createdAt: createdAtUtc,
-        deletedAt: null,
-        deletedBy: null,
-      })
-      .run();
+    // One row-values object feeds both the insert and the returned card
+    // (via toReceiptCard), so the receipt column list lives in a single
+    // place next to the domain operation that creates it.
+    const receiptRow = {
+      kind: 'intake',
+      mediaTypeId: command.mediaTypeId,
+      quantity: command.quantity,
+      projectId,
+      naming: command.naming,
+      intakeDate: command.intakeDate,
+      intakeAuthorId: command.author.telegramUserId,
+      intakeNote: command.intakeNote,
+      handoverDate: null,
+      handoverAuthorId: null,
+      handoverNote: null,
+      photoPath: command.photoPath,
+      createdAt: createdAtUtc,
+      deletedAt: null,
+      deletedBy: null,
+    };
+    const insertResult = tx.insert(receipts).values(receiptRow).run();
     const receiptId = Number(insertResult.lastInsertRowid);
 
     tx.insert(changeLog)
@@ -190,22 +191,7 @@ export function createIntakeReceipt(database: AppDatabase, command: CreateIntake
       })
       .run();
 
-    return {
-      id: receiptId,
-      kind: 'intake',
-      mediaTypeId: command.mediaTypeId,
-      quantity: command.quantity,
-      projectId,
-      naming: command.naming,
-      intakeDate: command.intakeDate,
-      intakeAuthorId: command.author.telegramUserId,
-      intakeNote: command.intakeNote,
-      handoverDate: null,
-      handoverAuthorId: null,
-      handoverNote: null,
-      photoPath: command.photoPath,
-      createdAt: createdAtUtc,
-    };
+    return toReceiptCard({ ...receiptRow, id: receiptId });
   });
 }
 

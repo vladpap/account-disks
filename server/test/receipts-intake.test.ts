@@ -3,8 +3,16 @@ import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { todayInMoscow } from '../src/domain/dates.js';
+import type { ReceiptCard } from '../src/domain/receipts.js';
 import { changeLog, outbox, projects, receipts } from '../src/db/schema.js';
-import { seededDiskTypeId, seedFixtureUser, seedProject } from './support/fixtures.js';
+import {
+  MINIMAL_JPEG_BYTES,
+  MINIMAL_PNG_BYTES,
+  buildIntakeForm,
+  seededDiskTypeId,
+  seedFixtureUser,
+  seedProject,
+} from './support/fixtures.js';
 import { TEST_MEMBER, withHarness, type TestHarness } from './support/harness.js';
 
 /**
@@ -16,48 +24,19 @@ import { TEST_MEMBER, withHarness, type TestHarness } from './support/harness.js
  */
 
 /**
- * Bytes with a valid JPEG file signature. The server validates the
- * signature (docs/data-model.md: jpeg or png), not the image content, so a
- * minimal signature-prefixed buffer is a legitimate test photo.
- */
-const JPEG_BYTES = Buffer.concat([
-  Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]),
-  Buffer.from('minimal jpeg payload'),
-]);
-
-/** The card body the API answers with after a successful intake. */
-interface CreatedCard {
-  id: number;
-  kind: string;
-  mediaTypeId: number;
-  quantity: number;
-  projectId: number;
-  naming: string | null;
-  intakeDate: string | null;
-  intakeAuthorId: number | null;
-  intakeNote: string | null;
-  handoverDate: string | null;
-  handoverAuthorId: number | null;
-  handoverNote: string | null;
-  photoPath: string | null;
-  createdAt: string;
-}
-
-/**
  * Builds the intake form for a new project named `projectName`.
  *
  * @param harness The harness whose database supplies the media type id.
  * @param projectName The project name to submit (normalization is the
  *   server's job; tests submit messy variants on purpose).
- * @returns A FormData body with the photo attached.
+ * @returns A FormData body with the default photo attached.
  */
 function intakeFormForNewProject(harness: TestHarness, projectName: string): FormData {
-  const form = new FormData();
-  form.append('projectName', projectName);
-  form.append('mediaTypeId', String(seededDiskTypeId(harness.database)));
-  form.append('quantity', '3');
-  form.append('photo', new Blob([JPEG_BYTES], { type: 'image/jpeg' }), 'photo.jpg');
-  return form;
+  return buildIntakeForm({
+    projectName,
+    mediaTypeId: seededDiskTypeId(harness.database),
+    quantity: 3,
+  });
 }
 
 describe('receipt intake (POST /api/receipts)', () => {
@@ -74,7 +53,7 @@ describe('receipt intake (POST /api/receipts)', () => {
       });
 
       expect(response.statusCode).toBe(201);
-      const card = response.json() as CreatedCard;
+      const card = response.json() as ReceiptCard;
 
       // The card body answers the client with the stored receipt.
       expect(card.id).toBeGreaterThan(0);
@@ -140,7 +119,7 @@ describe('receipt intake (POST /api/receipts)', () => {
       // The photo file exists on disk under the month/uuid rule.
       const photoFilePath = path.join(harness.photoDirectory, card.photoPath!);
       expect(existsSync(photoFilePath)).toBe(true);
-      expect(readFileSync(photoFilePath)).toEqual(JPEG_BYTES);
+      expect(readFileSync(photoFilePath)).toEqual(MINIMAL_JPEG_BYTES);
     });
   });
 
@@ -192,11 +171,11 @@ describe('receipt intake (POST /api/receipts)', () => {
       seedFixtureUser(harness.database);
       const existingProjectId = seedProject(harness.database, 'Альфа');
 
-      const form = new FormData();
-      form.append('projectId', String(existingProjectId));
-      form.append('mediaTypeId', String(seededDiskTypeId(harness.database)));
-      form.append('quantity', '2');
-      form.append('photo', new Blob([JPEG_BYTES], { type: 'image/jpeg' }), 'photo.jpg');
+      const form = buildIntakeForm({
+        projectId: existingProjectId,
+        mediaTypeId: seededDiskTypeId(harness.database),
+        quantity: 2,
+      });
 
       const response = await harness.app.inject({
         method: 'POST',
@@ -205,7 +184,7 @@ describe('receipt intake (POST /api/receipts)', () => {
       });
 
       expect(response.statusCode).toBe(201);
-      const card = response.json() as CreatedCard;
+      const card = response.json() as ReceiptCard;
       expect(card.projectId).toBe(existingProjectId);
       // No second project was created.
       expect(harness.database.select().from(projects).all()).toHaveLength(1);
@@ -214,11 +193,11 @@ describe('receipt intake (POST /api/receipts)', () => {
 
   it('rejects an unknown projectId', async () => {
     await withHarness(async (harness) => {
-      const form = new FormData();
-      form.append('projectId', '999');
-      form.append('mediaTypeId', String(seededDiskTypeId(harness.database)));
-      form.append('quantity', '1');
-      form.append('photo', new Blob([JPEG_BYTES], { type: 'image/jpeg' }), 'photo.jpg');
+      const form = buildIntakeForm({
+        projectId: 999,
+        mediaTypeId: seededDiskTypeId(harness.database),
+        quantity: 1,
+      });
 
       const response = await harness.app.inject({
         method: 'POST',
@@ -234,11 +213,11 @@ describe('receipt intake (POST /api/receipts)', () => {
 
   it('rejects an unknown mediaTypeId', async () => {
     await withHarness(async (harness) => {
-      const form = new FormData();
-      form.append('projectName', 'Альфа');
-      form.append('mediaTypeId', '999');
-      form.append('quantity', '1');
-      form.append('photo', new Blob([JPEG_BYTES], { type: 'image/jpeg' }), 'photo.jpg');
+      const form = buildIntakeForm({
+        projectName: 'Альфа',
+        mediaTypeId: 999,
+        quantity: 1,
+      });
 
       const response = await harness.app.inject({
         method: 'POST',
@@ -254,11 +233,11 @@ describe('receipt intake (POST /api/receipts)', () => {
 
   it('rejects a quantity below 1', async () => {
     await withHarness(async (harness) => {
-      const form = new FormData();
-      form.append('projectName', 'Альфа');
-      form.append('mediaTypeId', String(seededDiskTypeId(harness.database)));
-      form.append('quantity', '0');
-      form.append('photo', new Blob([JPEG_BYTES], { type: 'image/jpeg' }), 'photo.jpg');
+      const form = buildIntakeForm({
+        projectName: 'Альфа',
+        mediaTypeId: seededDiskTypeId(harness.database),
+        quantity: 0,
+      });
 
       const response = await harness.app.inject({
         method: 'POST',
@@ -284,16 +263,16 @@ describe('receipt intake (POST /api/receipts)', () => {
       });
 
       expect(response.statusCode).toBe(201);
-      const card = response.json() as CreatedCard;
+      const card = response.json() as ReceiptCard;
       expect(card.kind).toBe('intake');
     });
   });
 
-  it('stores empty optional text fields as null', async () => {
+  it('stores empty or whitespace-only optional text fields as null', async () => {
     await withHarness(async (harness) => {
       const form = intakeFormForNewProject(harness, 'Альфа');
       form.append('naming', '');
-      form.append('intakeNote', '');
+      form.append('intakeNote', '   \t ');
 
       const response = await harness.app.inject({
         method: 'POST',
@@ -302,7 +281,7 @@ describe('receipt intake (POST /api/receipts)', () => {
       });
 
       expect(response.statusCode).toBe(201);
-      const card = response.json() as CreatedCard;
+      const card = response.json() as ReceiptCard;
       expect(card.naming).toBeNull();
       expect(card.intakeNote).toBeNull();
     });
@@ -310,10 +289,12 @@ describe('receipt intake (POST /api/receipts)', () => {
 
   it('rejects an intake without a photo', async () => {
     await withHarness(async (harness) => {
-      const form = new FormData();
-      form.append('projectName', 'Альфа');
-      form.append('mediaTypeId', String(seededDiskTypeId(harness.database)));
-      form.append('quantity', '1');
+      const form = buildIntakeForm({
+        projectName: 'Альфа',
+        mediaTypeId: seededDiskTypeId(harness.database),
+        quantity: 1,
+        photo: null,
+      });
 
       const response = await harness.app.inject({
         method: 'POST',
@@ -334,11 +315,12 @@ describe('receipt intake (POST /api/receipts)', () => {
         Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
         Buffer.alloc(10 * 1024 * 1024 + 1 - 4),
       ]);
-      const form = new FormData();
-      form.append('projectName', 'Альфа');
-      form.append('mediaTypeId', String(seededDiskTypeId(harness.database)));
-      form.append('quantity', '1');
-      form.append('photo', new Blob([oversizedPhoto], { type: 'image/jpeg' }), 'photo.jpg');
+      const form = buildIntakeForm({
+        projectName: 'Альфа',
+        mediaTypeId: seededDiskTypeId(harness.database),
+        quantity: 1,
+        photo: new Blob([oversizedPhoto], { type: 'image/jpeg' }),
+      });
 
       const response = await harness.app.inject({
         method: 'POST',
@@ -356,16 +338,13 @@ describe('receipt intake (POST /api/receipts)', () => {
 
   it('rejects a photo that is neither jpeg nor png', async () => {
     await withHarness(async (harness) => {
-      const form = new FormData();
-      form.append('projectName', 'Альфа');
-      form.append('mediaTypeId', String(seededDiskTypeId(harness.database)));
-      form.append('quantity', '1');
       // A GIF signature, even though the part claims to be a jpeg.
-      form.append(
-        'photo',
-        new Blob([Buffer.from('GIF89a....')], { type: 'image/jpeg' }),
-        'photo.jpg',
-      );
+      const form = buildIntakeForm({
+        projectName: 'Альфа',
+        mediaTypeId: seededDiskTypeId(harness.database),
+        quantity: 1,
+        photo: new Blob([Buffer.from('GIF89a....')], { type: 'image/jpeg' }),
+      });
 
       const response = await harness.app.inject({
         method: 'POST',
@@ -382,15 +361,12 @@ describe('receipt intake (POST /api/receipts)', () => {
 
   it('stores a png photo under a .png extension', async () => {
     await withHarness(async (harness) => {
-      const pngBytes = Buffer.concat([
-        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-        Buffer.from('png payload'),
-      ]);
-      const form = new FormData();
-      form.append('projectName', 'Альфа');
-      form.append('mediaTypeId', String(seededDiskTypeId(harness.database)));
-      form.append('quantity', '1');
-      form.append('photo', new Blob([pngBytes], { type: 'image/png' }), 'photo.png');
+      const form = buildIntakeForm({
+        projectName: 'Альфа',
+        mediaTypeId: seededDiskTypeId(harness.database),
+        quantity: 1,
+        photo: new Blob([MINIMAL_PNG_BYTES], { type: 'image/png' }),
+      });
 
       const response = await harness.app.inject({
         method: 'POST',
@@ -399,10 +375,10 @@ describe('receipt intake (POST /api/receipts)', () => {
       });
 
       expect(response.statusCode).toBe(201);
-      const card = response.json() as CreatedCard;
+      const card = response.json() as ReceiptCard;
       expect(card.photoPath).toMatch(/^photos\/\d{4}-\d{2}\/[0-9a-f-]{36}\.png$/);
       const photoFilePath = path.join(harness.photoDirectory, card.photoPath!);
-      expect(readFileSync(photoFilePath)).toEqual(pngBytes);
+      expect(readFileSync(photoFilePath)).toEqual(MINIMAL_PNG_BYTES);
     });
   });
 
@@ -440,12 +416,12 @@ describe('receipt intake (POST /api/receipts)', () => {
       seedFixtureUser(harness.database);
       const existingProjectId = seedProject(harness.database, 'Альфа');
 
-      const bothForm = new FormData();
-      bothForm.append('projectId', String(existingProjectId));
-      bothForm.append('projectName', 'Бета');
-      bothForm.append('mediaTypeId', String(seededDiskTypeId(harness.database)));
-      bothForm.append('quantity', '1');
-      bothForm.append('photo', new Blob([JPEG_BYTES], { type: 'image/jpeg' }), 'photo.jpg');
+      const bothForm = buildIntakeForm({
+        projectId: existingProjectId,
+        projectName: 'Бета',
+        mediaTypeId: seededDiskTypeId(harness.database),
+        quantity: 1,
+      });
       const bothResponse = await harness.app.inject({
         method: 'POST',
         url: '/api/receipts',
@@ -454,10 +430,10 @@ describe('receipt intake (POST /api/receipts)', () => {
       expect(bothResponse.statusCode).toBe(400);
       expect((bothResponse.json() as { error: { code: string } }).error.code).toBe('validation_failed');
 
-      const neitherForm = new FormData();
-      neitherForm.append('mediaTypeId', String(seededDiskTypeId(harness.database)));
-      neitherForm.append('quantity', '1');
-      neitherForm.append('photo', new Blob([JPEG_BYTES], { type: 'image/jpeg' }), 'photo.jpg');
+      const neitherForm = buildIntakeForm({
+        mediaTypeId: seededDiskTypeId(harness.database),
+        quantity: 1,
+      });
       const neitherResponse = await harness.app.inject({
         method: 'POST',
         url: '/api/receipts',
