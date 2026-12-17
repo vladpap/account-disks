@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createApiClient } from '../../api/api-client.js';
 import { NETWORK_FAILURE_MESSAGE } from '../../api/failure-copy.js';
+import { createRoutingFetch } from '../../api/test-support.js';
 import type {
   SystemStatusBackupMark,
   SystemStatusNotification,
@@ -41,20 +42,6 @@ const NOTIFICATION_FIXTURE: SystemStatusNotification = {
 const BACKUP_MARK_FIXTURE: SystemStatusBackupMark = {
   lastBackupAt: '2026-12-17T22:45:00.000Z',
 };
-
-/** Routes the request to a canned answer and records what was sent. */
-function createRoutingFetch(responseForRequest: (url: string) => Response): {
-  fetchImpl: typeof fetch;
-  requestedUrls: string[];
-} {
-  const requestedUrls: string[] = [];
-  const fetchImpl = (async (url: string | URL) => {
-    requestedUrls.push(String(url));
-    // A fresh Response per call: a Response body is single-use.
-    return responseForRequest(String(url));
-  }) as unknown as typeof fetch;
-  return { fetchImpl, requestedUrls };
-}
 
 describe('loadSystemStatusScreenData', () => {
   it('requests the notifications and backup endpoints and returns the ready payload', async () => {

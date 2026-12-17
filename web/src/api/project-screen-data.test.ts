@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError, createApiClient } from './api-client.js';
 import { fetchProjectScreenData, parseProjectIdParam } from './project-screen-data.js';
+import { createRoutingFetch } from './test-support.js';
 import type { MediaTypeSummary, ProjectSummary, ReceiptListItem } from './types.js';
 
 /**
@@ -54,19 +55,6 @@ const MEDIA_TYPES_FIXTURE: MediaTypeSummary[] = [
   { id: 1, name: 'диск' },
   { id: 2, name: 'LTO-кассета' },
 ];
-
-/** Routes each request URL to a canned response and records what was sent. */
-function createRoutingFetch(
-  responseForUrl: (url: string) => Response,
-): { fetchImpl: typeof fetch; requestedUrls: string[] } {
-  const requestedUrls: string[] = [];
-  const fetchImpl = (async (url: string | URL) => {
-    requestedUrls.push(String(url));
-    // A fresh Response per call: a Response body is single-use.
-    return responseForUrl(String(url));
-  }) as unknown as typeof fetch;
-  return { fetchImpl, requestedUrls };
-}
 
 describe('parseProjectIdParam', () => {
   it('accepts a positive integer route parameter', () => {

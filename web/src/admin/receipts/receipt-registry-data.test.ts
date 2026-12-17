@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError, createApiClient } from '../../api/api-client.js';
+import { createRoutingFetch } from '../../api/test-support.js';
 import type { MediaTypeSummary, ProjectSummary, ReceiptListItem } from '../../api/types.js';
 import { fetchAdminReceiptRegistryData } from './receipt-registry-data.js';
 
@@ -45,19 +46,6 @@ const RECEIPT_FIXTURE: ReceiptListItem = {
   deletedAt: '2026-12-10T08:00:00.000Z', // Deleted cards reach administrators.
   authorName: 'Автор',
 };
-
-/** Routes each request URL to a canned response and records what was sent. */
-function createRoutingFetch(
-  responseForUrl: (url: string) => Response,
-): { fetchImpl: typeof fetch; requestedUrls: string[] } {
-  const requestedUrls: string[] = [];
-  const fetchImpl = (async (url: string | URL) => {
-    requestedUrls.push(String(url));
-    // A fresh Response per call: a Response body is single-use.
-    return responseForUrl(String(url));
-  }) as unknown as typeof fetch;
-  return { fetchImpl, requestedUrls };
-}
 
 describe('fetchAdminReceiptRegistryData', () => {
   it('requests the card list, the projects, and the media types, then combines the payloads', async () => {
