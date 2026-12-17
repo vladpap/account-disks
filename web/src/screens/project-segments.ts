@@ -113,6 +113,6 @@ export function filterReceiptsBySegment(
     if (receipt.deletedAt !== null) {
       return false; // Deleted cards never show in any segment.
     }
-    return segment === 'in-stock' ? isReceiptInStock(receipt) : isReceiptHandedOver(receipt);
+    return isReceiptInSegment(receipt, segment);
   });
 }
