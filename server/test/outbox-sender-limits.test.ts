@@ -288,6 +288,108 @@ describe('outbox sender per-minute group pacing (issue #37)', () => {
   });
 });
 
+describe('outbox sender failed finalization (issue #37)', () => {
+  it('finalizes a row as failed after 10 non-rate-limit failures and messages the accounting group', async () => {
+    const clock = createControllableClock(BASE_INSTANT);
+    const senderWait = createRecordingSenderWait(clock);
+    await withHarness(
+      async (harness) => {
+        const references = seedSenderReferences(harness.database);
+        const { outboxId } = insertPendingOutboxRow(harness.database, {
+          event: 'intake',
+          projectId: references.projectId,
+          mediaTypeId: references.diskTypeId,
+          photoPath: 'photos/2026-12/never-delivered.jpg',
+        });
+
+        // The next ten sends all fail with a plain (non-429) error — one
+        // attempt per cycle, exactly as issue #36 built the retry path.
+        // The notice itself is the eleventh send and must still succeed.
+        harness.telegramClient.failNextSends(10, new Error('network down'));
+
+        // Cycles 1–9: the attempt grows, the row stays pending, and the
+        // cycle reports the row as not delivered.
+        for (let cycleNumber = 1; cycleNumber <= 9; cycleNumber += 1) {
+          const summary = await harness.app.outboxSender.runCycle();
+          expect(summary.failedCount).toBe(1);
+          expect(summary.sentCount).toBe(0);
+          const row = readOutboxRow(harness.database, outboxId);
+          expect(row.status).toBe('pending');
+          expect(row.attempts).toBe(cycleNumber);
+        }
+
+        // Cycle 10: the bound is reached — the row becomes `failed`, the
+        // attempts and status are visible in the outbox data (the admin
+        // interface reads them from here), and the accounting group
+        // receives the final-non-delivery message.
+        const finalSummary = await harness.app.outboxSender.runCycle();
+        expect(finalSummary.failedCount).toBe(1);
+        expect(finalSummary.sentCount).toBe(0);
+        const failedRow = readOutboxRow(harness.database, outboxId);
+        expect(failedRow.status).toBe('failed');
+        expect(failedRow.attempts).toBe(10);
+        expect(failedRow.telegramMessageId).toBeNull();
+        expect(failedRow.sentAt).toBeNull();
+
+        // The notice went to the group chat as a text message naming the
+        // event (glossary: «поступление»), the project, the row, and the
+        // attempt count. No event message was ever delivered.
+        expect(harness.telegramClient.sentPhotoMessages).toEqual([]);
+        expect(harness.telegramClient.sentTextMessages).toHaveLength(1);
+        const notice = harness.telegramClient.sentTextMessages[0]!;
+        expect(notice).toContain('Уведомление окончательно не доставлено');
+        expect(notice).toContain('поступление');
+        expect(notice).toContain('Fixture Project');
+        expect(notice).toContain('попыток: 10');
+      },
+      { clock, senderWait },
+    );
+  });
+
+  it('finalizes a row as failed after 10 consecutive 429 answers within one cycle', async () => {
+    const clock = createControllableClock(BASE_INSTANT);
+    const senderWait = createRecordingSenderWait(clock);
+    await withHarness(
+      async (harness) => {
+        const references = seedSenderReferences(harness.database);
+        const { outboxId } = insertPendingOutboxRow(harness.database, {
+          event: 'intake',
+          projectId: references.projectId,
+          mediaTypeId: references.diskTypeId,
+          photoPath: 'photos/2026-12/always-limited.jpg',
+        });
+
+        // Every send answers 429 with retry_after = 2 s; the sender waits
+        // and retries within this cycle until the attempt bound.
+        harness.telegramClient.failNextSends(10, new TelegramRateLimitedError(2));
+
+        const summary = await harness.app.outboxSender.runCycle();
+
+        expect(summary.failedCount).toBe(1);
+        expect(summary.sentCount).toBe(0);
+        const failedRow = readOutboxRow(harness.database, outboxId);
+        expect(failedRow.status).toBe('failed');
+        expect(failedRow.attempts).toBe(10);
+
+        // Nine retry_after waits (after attempts 1–9; the 10th attempt ends
+        // the row instead of retrying) plus the one-second pacing gap in
+        // front of the accounting-group notice.
+        expect(senderWait.requestedPauseMilliseconds).toEqual([
+          ...Array(9).fill(2000),
+          1000,
+        ]);
+        // No event message was ever delivered; the notice went out as text.
+        expect(harness.telegramClient.sentPhotoMessages).toEqual([]);
+        expect(harness.telegramClient.sentTextMessages).toHaveLength(1);
+        expect(harness.telegramClient.sentTextMessages[0]).toContain(
+          'Уведомление окончательно не доставлено',
+        );
+      },
+      { clock, senderWait },
+    );
+  });
+});
+
 describe('outbox sender 429 retries (issue #37)', () => {
   it('waits retry_after after a 429 and retries the same send', async () => {
     const clock = createControllableClock(BASE_INSTANT);

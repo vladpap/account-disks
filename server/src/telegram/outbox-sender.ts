@@ -27,7 +27,7 @@ import type { AppDatabase } from '../db/client.js';
 import { mediaTypes, outbox, projects, receipts, type OutboxEvent } from '../db/schema.js';
 import { TelegramRateLimitedError, type SentTelegramMessage, type TelegramClient } from './client.js';
 import type { Clock } from './clock.js';
-import { buildOutboxEventCaption } from './outbox-caption.js';
+import { buildOutboxEventCaption, buildOutboxFailureNotice } from './outbox-caption.js';
 import { createSendPacer } from './send-pacing.js';
 import type { SenderWait } from './sender-wait.js';
 
@@ -306,19 +306,62 @@ export function createOutboxSender(dependencies: OutboxSenderDependencies): Outb
   };
 
   /**
+   * Sends the final-non-delivery notice to the accounting group
+   * (issue #37, product-owner decision 17.12.2026). The notice travels to
+   * the same group chat as the events, so it passes the same pacing gate
+   * and counts against the same limits. It is best-effort: the event row
+   * is already `failed`, and a failed notice is logged, never retried —
+   * retrying would spin the drain on a dead notification.
+   *
+   * @param row The finalized outbox row.
+   * @param event The row's event, already narrowed to OutboxEvent.
+   * @param attempts The attempt count the row exhausted.
+   */
+  const notifyAccountingGroupOfFinalFailure = async (
+    row: PendingOutboxRow,
+    event: OutboxEvent,
+    attempts: number,
+  ): Promise<void> => {
+    const notice = buildOutboxFailureNotice(event, {
+      projectName: row.projectName,
+      outboxId: row.id,
+      attempts,
+    });
+    const pacingWaitMs = sendPacer.waitMillisecondsBeforeNextSend(clock.now());
+    if (pacingWaitMs > 0) {
+      await senderWait.pause(pacingWaitMs);
+    }
+    sendPacer.recordSendAttempt(clock.now());
+    try {
+      await telegramClient.sendTextMessage(notice);
+      logger.info(
+        { outboxId: row.id, event },
+        'Final non-delivery notice sent to the accounting group',
+      );
+    } catch (error) {
+      logger.error(
+        { err: error, outboxId: row.id, event },
+        'Final non-delivery notice failed; the event row is already failed',
+      );
+    }
+  };
+
+  /**
    * Delivers one pending row with attempts accounting and 429 retries
    * (issue #37): every send attempt increments the counter, a 429 answer
    * waits `retry_after` through the injected wait seam and retries within
    * this cycle, and any other failure leaves the row for a later cycle
-   * exactly as issue #36 built it.
+   * exactly as issue #36 built it. At the MAX_SEND_ATTEMPTS bound the row
+   * becomes `failed` and the accounting group is notified.
    *
-   * @param row The pending row to deliver (event already narrowed by the
-   *   caller).
+   * @param row The pending row to deliver.
+   * @param event The row's event, already narrowed to OutboxEvent.
    * @param caption The clamped caption line for the row's event.
    * @returns True when the message was delivered and marked `sent`.
    */
   const deliverRowWithRetries = async (
     row: PendingOutboxRow,
+    event: OutboxEvent,
     caption: string,
   ): Promise<boolean> => {
     let attemptsUsed = row.attempts;
@@ -392,7 +435,7 @@ export function createOutboxSender(dependencies: OutboxSenderDependencies): Outb
       logger.info(
         {
           outboxId: row.id,
-          event: row.event,
+          event,
           telegramMessageId: sentMessage.messageId,
           hadPhoto: row.photoPath !== null,
           attempts: attemptsUsed,
@@ -402,12 +445,25 @@ export function createOutboxSender(dependencies: OutboxSenderDependencies): Outb
       return true;
     }
 
-    // Undelivered: the attempts were persisted per attempt above. Issue
-    // #37 finalizes a row at the attempt bound as `failed` and reports it
-    // to the accounting group; below that bound the row stays pending and
-    // is logged for a later cycle (issue #36 semantics).
+    // Undelivered: the attempts were persisted per attempt above.
+    if (attemptsUsed >= MAX_SEND_ATTEMPTS) {
+      // Issue #37: the attempt bound is reached — finalize the row as
+      // `failed` (status and attempts stay visible in the outbox data for
+      // the admin interface) and report the final non-delivery to the
+      // accounting group (product-owner decision 17.12.2026).
+      database.update(outbox).set({ status: 'failed' }).where(eq(outbox.id, row.id)).run();
+      logger.error(
+        { outboxId: row.id, event, attempts: attemptsUsed },
+        'Outbox notification finalized as failed after the attempt bound',
+      );
+      await notifyAccountingGroupOfFinalFailure(row, event, attemptsUsed);
+      return false;
+    }
+
+    // Below the bound the row keeps the issue #36 semantics: it stays
+    // pending and is logged; a later cycle retries it.
     logger.error(
-      { err: lastError, outboxId: row.id, event: row.event, attempts: attemptsUsed },
+      { err: lastError, outboxId: row.id, event, attempts: attemptsUsed },
       'Outbox send failed; the row stays pending for a later cycle',
     );
     return false;
@@ -426,23 +482,24 @@ export function createOutboxSender(dependencies: OutboxSenderDependencies): Outb
         // it. This is what keeps the queue moving instead of deadlocking on
         // the first poison row (issue #36).
         try {
-          if (!isOutboxEvent(row.event)) {
-            throw new Error(`Outbox row ${row.id} carries an unknown event "${row.event}"`);
+          const event = row.event;
+          if (!isOutboxEvent(event)) {
+            throw new Error(`Outbox row ${row.id} carries an unknown event "${event}"`);
           }
 
-          const fullCaption = buildOutboxEventCaption(row.event, {
+          const fullCaption = buildOutboxEventCaption(event, {
             projectName: row.projectName,
             mediaTypeName: row.mediaTypeName,
           });
           const caption = clampCaptionToTelegramLimit(fullCaption);
           if (caption !== fullCaption) {
             logger.warn(
-              { outboxId: row.id, event: row.event, fullCaptionLength: fullCaption.length },
+              { outboxId: row.id, event, fullCaptionLength: fullCaption.length },
               'Outbox caption exceeded the Bot API limit and was truncated',
             );
           }
 
-          const delivered = await deliverRowWithRetries(row, caption);
+          const delivered = await deliverRowWithRetries(row, event, caption);
           if (delivered) {
             sentCount += 1;
           } else {

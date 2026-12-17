@@ -8,8 +8,8 @@
  * - issue #35 (membership enforcement): setMembershipResult;
  * - issue #36 (outbox sender): sentPhotoMessages and sentTextMessages
  *   recording what the sender delivered;
- * - issues #36/#37 (outbox sender): failNextSend for 429 and failure
- *   retries.
+ * - issues #36/#37 (outbox sender): failNextSend and failNextSends for
+ *   429 retries, failure handling, and the MAX_SEND_ATTEMPTS bound.
  */
 import type {
   GroupPhotoMessage,
@@ -53,6 +53,16 @@ export interface FakeTelegramClient extends TelegramClient {
    *   call throws.
    */
   failNextSend(error: Error): void;
+  /**
+   * Makes the next `failureCount` sends throw the given error, after which
+   * sends succeed again; used to reach the MAX_SEND_ATTEMPTS bound and the
+   * `failed` finalization of issue #37 while the final-failure notice (a
+   * later send) still goes through.
+   *
+   * @param failureCount How many upcoming send calls must fail.
+   * @param error The error each of those calls throws.
+   */
+  failNextSends(failureCount: number, error: Error): void;
 }
 
 /**
@@ -66,8 +76,19 @@ export function createFakeTelegramClient(): FakeTelegramClient {
   const sentTextMessages: string[] = [];
   const membershipChecks: number[] = [];
   let membershipResult = true;
-  let queuedSendError: Error | null = null;
+  /** Errors upcoming send calls must throw, in call order (issue #37). */
+  const queuedSendErrors: Error[] = [];
   let nextMessageId = FIRST_FAKE_MESSAGE_ID;
+
+  /**
+   * Takes the next queued error, if any, so a send either fails exactly as
+   * the test arranged or succeeds.
+   *
+   * @returns The error to throw, or null when the fake must send.
+   */
+  function takeQueuedSendError(): Error | null {
+    return queuedSendErrors.length > 0 ? queuedSendErrors.shift()! : null;
+  }
 
   return {
     sentPhotoMessages,
@@ -77,17 +98,21 @@ export function createFakeTelegramClient(): FakeTelegramClient {
       membershipResult = isMember;
     },
     failNextSend(error: Error): void {
-      queuedSendError = error;
+      queuedSendErrors.push(error);
+    },
+    failNextSends(failureCount: number, error: Error): void {
+      for (let index = 0; index < failureCount; index += 1) {
+        queuedSendErrors.push(error);
+      }
     },
     async isUserInGroupChat(telegramUserId: number): Promise<boolean> {
       membershipChecks.push(telegramUserId);
       return membershipResult;
     },
     async sendPhotoMessage(message: GroupPhotoMessage): Promise<SentTelegramMessage> {
-      if (queuedSendError !== null) {
-        const errorToSend = queuedSendError;
-        queuedSendError = null;
-        throw errorToSend;
+      const queuedError = takeQueuedSendError();
+      if (queuedError !== null) {
+        throw queuedError;
       }
       sentPhotoMessages.push({ photoPath: message.photoPath, caption: message.caption });
       const messageId = nextMessageId;
@@ -95,10 +120,9 @@ export function createFakeTelegramClient(): FakeTelegramClient {
       return { messageId };
     },
     async sendTextMessage(caption: string): Promise<SentTelegramMessage> {
-      if (queuedSendError !== null) {
-        const errorToSend = queuedSendError;
-        queuedSendError = null;
-        throw errorToSend;
+      const queuedError = takeQueuedSendError();
+      if (queuedError !== null) {
+        throw queuedError;
       }
       sentTextMessages.push(caption);
       const messageId = nextMessageId;
