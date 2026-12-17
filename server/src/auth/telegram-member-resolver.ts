@@ -1,6 +1,7 @@
 /**
  * The production member resolver: identifies the participant behind a
- * request from the Telegram mini app's initData (issue #34).
+ * request from the Telegram mini app's initData (issue #34) and enforces
+ * group-chat membership at the moment of the action (issue #35).
  *
  * Fills the auth seam declared in issue #22 (src/auth/middleware.ts):
  * - reads the initData from the INIT_DATA_HEADER_NAME header (a header, not
@@ -10,6 +11,10 @@
  * - verifies the Telegram signature, HMAC-SHA-256 per issue #18 decision
  *   #10 (src/telegram/init-data.ts);
  * - rejects a stale auth_date against the injected clock (issue #33);
+ * - checks chat membership through the injected Telegram client (issue
+ *   #35, decision #10): getChatMember for the configured group chat, run
+ *   at EVERY action — no membership table and no caching, so leaving the
+ *   chat takes effect immediately (user story 12);
  * - upserts the participant into the users directory (telegram_user_id,
  *   first_name, username) so every later action is attributed (decision
  *   #10); the administrator flag is NOT touched here — the admin list
@@ -24,14 +29,27 @@
  * active rejection: HttpError 401 with a specific code, so a forged or
  * stolen session can never act on behalf of a participant.
  *
- * Chat membership is NOT checked here — that is issue #35.
+ * Membership rejections (issue #35): a verified participant who is NOT in
+ * the group chat is rejected with 403 "not_a_chat_member" (user story 4),
+ * and a membership check that itself fails — network error, Telegram API
+ * error, any throw from the client — fails closed with 503
+ * "membership_check_failed": a Telegram outage must never open access
+ * (user story 13). The 503 is deliberately distinct from the 403: an
+ * outage is transient and retryable, while "not a member" is a standing
+ * condition.
+ *
+ * The membership check runs BEFORE the users upsert: a rejected action must
+ * not attribute history, so only a participant who may act enters the
+ * directory. User story 5 puts the directory entry "at the first action";
+ * an action rejected at the membership gate is not one.
  */
 import { eq } from 'drizzle-orm';
-import type { FastifyRequest } from 'fastify';
+import type { FastifyBaseLogger, FastifyRequest } from 'fastify';
 import { HttpError } from '../errors.js';
 import type { AppDatabase } from '../db/client.js';
 import { users } from '../db/schema.js';
 import type { Clock } from '../telegram/clock.js';
+import type { TelegramClient } from '../telegram/client.js';
 import {
   AUTH_DATE_FIELD_NAME,
   INIT_DATA_HEADER_NAME,
@@ -61,24 +79,43 @@ export interface TelegramMemberResolverDependencies {
   botToken: string;
   /** Source of "now" for the auth_date freshness check (issue #33). */
   clock: Clock;
+  /**
+   * Telegram client used for the getChatMember membership check (issue
+   * #35): production runs the grammY implementation, tests the in-memory
+   * fake (decision #15). The check is live — the resolver never caches
+   * its answer and keeps no membership table (decision #10).
+   */
+  telegramClient: TelegramClient;
+  /**
+   * Structured logger the resolver writes through when a membership check
+   * fails (issue #35, decision #16: bot errors are logged). The underlying
+   * error travels under the `err` key; Telegram client error messages never
+   * carry the bot token (src/telegram/grammy-client.ts), and the logger
+   * redacts secrets regardless.
+   */
+  logger: FastifyBaseLogger;
 }
 
 /**
- * Creates the production member resolver (issue #34).
+ * Creates the production member resolver (issues #34 and #35).
  *
- * @param dependencies Database, bot token, and clock injected into the
- *   resolver; production builds them from the Telegram configuration and
- *   the opened database (src/index.ts), tests from the harness.
+ * @param dependencies Database, bot token, clock, Telegram client, and
+ *   logger injected into the resolver; production builds them from the
+ *   Telegram configuration and the opened database (src/index.ts), tests
+ *   from the harness.
  * @returns A MemberResolver for the auth middleware: null when no initData
- *   header is present, the member when verification succeeds, an HttpError
- *   throw when the initData is present but invalid or stale.
+ *   header is present, the member when verification and the membership
+ *   check succeed, an HttpError throw when the initData is present but
+ *   invalid or stale (401), when the participant is not in the group chat
+ *   (403 "not_a_chat_member"), or when the membership check itself fails
+ *   (503 "membership_check_failed", fail closed).
  */
 export function createTelegramMemberResolver(
   dependencies: TelegramMemberResolverDependencies,
 ): MemberResolver {
-  const { database, botToken, clock } = dependencies;
+  const { database, botToken, clock, telegramClient, logger } = dependencies;
 
-  return (request: FastifyRequest): Member | null => {
+  return async (request: FastifyRequest): Promise<Member | null> => {
     const headerValue = request.headers[INIT_DATA_HEADER_NAME];
     const initData = Array.isArray(headerValue) ? headerValue[0] : headerValue;
     if (initData === undefined || initData === '') {
@@ -112,9 +149,60 @@ export function createTelegramMemberResolver(
       throw new HttpError(401, 'invalid_init_data', 'Telegram initData carries no valid user');
     }
 
+    // Issue #35: membership at the moment of the action, checked through
+    // the injected client before anything is written — a rejected action
+    // leaves no directory row behind (see the module docstring).
+    const isChatMember = await checkGroupChatMembership(telegramClient, logger, participant.telegramUserId);
+    if (!isChatMember) {
+      throw new HttpError(
+        403,
+        'not_a_chat_member',
+        'Participant is not a member of the Telegram group chat',
+      );
+    }
+
     upsertParticipant(database, participant, clock.now().toISOString());
     return { telegramUserId: participant.telegramUserId, isAdmin: readIsAdmin(database, participant.telegramUserId) };
   };
+}
+
+/**
+ * Checks the participant's current group-chat membership (issue #35).
+ *
+ * The check is live: no result is cached and no membership table exists,
+ * so leaving the chat takes effect at the next action (decision #10, user
+ * story 12). A check that itself fails fails closed (user story 13): the
+ * underlying error is logged (decision #16) and the action is rejected, so
+ * a Telegram outage never opens access.
+ *
+ * @param telegramClient The client performing the getChatMember call.
+ * @param logger Where the underlying failure is logged for operators.
+ * @param telegramUserId The participant whose membership is checked.
+ * @returns True when the participant is currently in the group chat.
+ * @throws HttpError 503 "membership_check_failed" when the check itself
+ *   fails for any reason — network error, Telegram API error, rate limit,
+ *   or an unexpected throw.
+ */
+async function checkGroupChatMembership(
+  telegramClient: TelegramClient,
+  logger: FastifyBaseLogger,
+  telegramUserId: number,
+): Promise<boolean> {
+  try {
+    return await telegramClient.isUserInGroupChat(telegramUserId);
+  } catch (error) {
+    // Fail closed on ANY throw from the check, not only on the client's
+    // own error types: an outage (or a bug in the client) must reject the
+    // action, never pass it through. The error is logged so the outage
+    // leaves a trace; the 503 stays distinct from the 403 non-member
+    // rejection because an outage is transient and retryable.
+    logger.error({ err: error, telegramUserId }, 'Chat membership check failed; the action is rejected');
+    throw new HttpError(
+      503,
+      'membership_check_failed',
+      'Chat membership could not be verified; the action is rejected',
+    );
+  }
 }
 
 /**

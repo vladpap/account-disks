@@ -63,13 +63,21 @@ class CollectingStream extends Writable {
 
 /**
  * The harness options that run the REAL initData resolver (issue #34): a
- * fixed clock and the production resolver over the harness database and the
- * test bot token.
+ * fixed clock and the production resolver over the harness database, the
+ * test bot token, and the harness seams issue #35 added (the fake Telegram
+ * client the membership check runs on — answering "member" by default —
+ * and the logger).
  */
 const REAL_RESOLVER_OPTIONS = {
   clock: { now: () => FIXED_NOW },
   memberResolver: (context: HarnessResolverContext) =>
-    createTelegramMemberResolver({ database: context.database, botToken: TEST_BOT_TOKEN, clock: context.clock }),
+    createTelegramMemberResolver({
+      database: context.database,
+      botToken: TEST_BOT_TOKEN,
+      clock: context.clock,
+      telegramClient: context.telegramClient,
+      logger: context.logger,
+    }),
 };
 
 describe('initData member identification (issue #34)', () => {

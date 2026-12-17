@@ -23,14 +23,23 @@ export const TEMPORARY_DIRECTORY_PREFIX = 'account-disks-test-';
 
 /**
  * The dependencies the harness hands to a custom member-resolver factory
- * (issue #34). They are the very instances the application is built with,
- * so a resolver operating on them sees the same database and clock.
+ * (issue #34, extended by #35). They are the very instances the
+ * application is built with, so a resolver operating on them sees the same
+ * database, clock, Telegram client, and logger.
  */
 export interface HarnessResolverContext {
   /** The harness Drizzle instance, same as the application queries. */
   database: AppDatabase;
   /** The clock injected into the application. */
   clock: Clock;
+  /**
+   * The fake Telegram client the application was built with (issue #35);
+   * a custom resolver factory wires it into the real membership check, so
+   * tests control the getChatMember answers.
+   */
+  telegramClient: FakeTelegramClient;
+  /** The logger injected into the application. */
+  logger: FastifyBaseLogger;
 }
 
 /** Options for createTestHarness. */
@@ -44,9 +53,10 @@ export interface TestHarnessOptions {
   /**
    * Builds the member resolver for this harness, replacing the default
    * fixed-member substitution (issue #34). The factory receives the harness
-   * database and clock so the resolver operates on the same instances the
-   * application uses. When provided, the harness does NOT seed a substituted
-   * member: the resolver upserts participants itself as requests arrive.
+   * database, clock, Telegram client, and logger (issue #35), so the
+   * resolver operates on the same instances the application uses. When
+   * provided, the harness does NOT seed a substituted member: the resolver
+   * upserts participants itself as requests arrive.
    */
   memberResolver?: (context: HarnessResolverContext) => MemberResolver;
   /**
@@ -143,10 +153,12 @@ export function createTestHarness(options: TestHarnessOptions = {}): TestHarness
 
   // Issue #34: when a resolver factory is supplied, the application runs the
   // real initData resolver and no substituted member is seeded — the resolver
-  // upserts participants into users as authenticated requests arrive.
+  // upserts participants into users as authenticated requests arrive. Issue
+  // #35: the context also carries the fake Telegram client and the logger, so
+  // the factory can wire the real membership check into the harness seams.
   let memberResolver: MemberResolver;
   if (options.memberResolver !== undefined) {
-    memberResolver = options.memberResolver({ database, clock });
+    memberResolver = options.memberResolver({ database, clock, telegramClient, logger });
   } else {
     seedHarnessMember(database, member);
     memberResolver = () => member;

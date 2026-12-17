@@ -73,14 +73,18 @@ const telegramClient = createGrammyTelegramClient({
   groupChatId: telegramConfiguration.groupChatId,
 });
 
-// Identity verification (issue #34): every request carrying the mini app's
-// initData header is identified by verifying its signature and freshness,
-// then upserted into the users directory. Chat-membership enforcement
-// arrives with issue #35.
+// Identity verification (issue #34) and chat-membership enforcement
+// (issue #35): every request carrying the mini app's initData header is
+// identified by verifying its signature and freshness, then the resolver
+// checks group-chat membership through the SAME Telegram client the outbox
+// sender uses (one grammY Bot instance, ADR 0001). The check is live at
+// every action — no caching, no membership table (decision #10).
 const memberResolver = createTelegramMemberResolver({
   database,
   botToken: telegramConfiguration.botToken,
   clock: systemClock,
+  telegramClient,
+  logger,
 });
 
 const app = buildApp({

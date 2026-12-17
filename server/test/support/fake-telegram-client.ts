@@ -5,7 +5,8 @@
  * application with a substituted Telegram client and never talk to real
  * Telegram (decision #15). The fake records every call so tests can assert
  * on behaviour, and exposes the knobs the later tickets need:
- * - issue #35 (membership enforcement): setMembershipResult;
+ * - issue #35 (membership enforcement): setMembershipResult,
+ *   failNextMembershipCheck for the fail-closed path;
  * - issue #36 (outbox sender): sentPhotoMessages and sentTextMessages
  *   recording what the sender delivered;
  * - issues #36/#37 (outbox sender): failNextSend for 429 and failure
@@ -46,6 +47,17 @@ export interface FakeTelegramClient extends TelegramClient {
    */
   setMembershipResult(isMember: boolean): void;
   /**
+   * Makes the next membership check throw the given error instead of
+   * answering; used to exercise the fail-closed path (issue #35): a check
+   * that fails must reject the action, never open access.
+   *
+   * The failed check is still recorded in membershipChecks — the attempt
+   * happened, so tests can assert it.
+   *
+   * @param error The error the next isUserInGroupChat call throws.
+   */
+  failNextMembershipCheck(error: Error): void;
+  /**
    * Makes the next send throw the given error instead of succeeding;
    * used to exercise 429 retries and failure handling (issue #37).
    *
@@ -66,6 +78,7 @@ export function createFakeTelegramClient(): FakeTelegramClient {
   const sentTextMessages: string[] = [];
   const membershipChecks: number[] = [];
   let membershipResult = true;
+  let queuedMembershipCheckError: Error | null = null;
   let queuedSendError: Error | null = null;
   let nextMessageId = FIRST_FAKE_MESSAGE_ID;
 
@@ -76,11 +89,21 @@ export function createFakeTelegramClient(): FakeTelegramClient {
     setMembershipResult(isMember: boolean): void {
       membershipResult = isMember;
     },
+    failNextMembershipCheck(error: Error): void {
+      queuedMembershipCheckError = error;
+    },
     failNextSend(error: Error): void {
       queuedSendError = error;
     },
     async isUserInGroupChat(telegramUserId: number): Promise<boolean> {
+      // Record the attempt even when it fails, so fail-closed tests can
+      // assert the check actually ran.
       membershipChecks.push(telegramUserId);
+      if (queuedMembershipCheckError !== null) {
+        const errorToThrow = queuedMembershipCheckError;
+        queuedMembershipCheckError = null;
+        throw errorToThrow;
+      }
       return membershipResult;
     },
     async sendPhotoMessage(message: GroupPhotoMessage): Promise<SentTelegramMessage> {
