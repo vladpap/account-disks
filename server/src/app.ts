@@ -10,6 +10,7 @@ import { registerChangeLogRoutes } from './routes/change-log.js';
 import { registerHealthRoute } from './routes/health.js';
 import { registerCurrentMemberRoute } from './routes/me.js';
 import { registerMediaTypeRoutes } from './routes/media-types.js';
+import { registerPhotoRoutes } from './routes/photos.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerReceiptAdminRoutes } from './routes/receipts-admin.js';
 import { registerReceiptPhotoRoutes } from './routes/receipts-photo.js';
@@ -118,6 +119,7 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
   registerReceiptRoutes(app, dependencies.database, dependencies.photoStorageDirectory);
   registerReceiptAdminRoutes(app, dependencies.database);
   registerReceiptPhotoRoutes(app, dependencies.database, dependencies.photoStorageDirectory);
+  registerPhotoRoutes(app, dependencies.photoStorageDirectory);
   registerAdministratorRoutes(app, dependencies.database);
   registerChangeLogRoutes(app, dependencies.database);
   return app;
