@@ -95,9 +95,12 @@ is rejected (named constant `INIT_DATA_MAX_AUTH_DATE_AGE_MS`).
 - [ ] First administrator (`ADMIN_TELEGRAM_ID`): `GET /api/me` →
       `isAdmin: true`; re-entry does not demote (decision #3: the admin list
       belongs to the web interface).
-- [ ] Non-member (an id not in the test group): a protected action → 403
-      `not_a_chat_member`. Per spec #18's order the participant is
-      identified and enters the directory, but the action is rejected.
+- [ ] Non-member (a real Telegram id that is not in the test group): a
+      protected action → 403 `not_a_chat_member`. Per spec #18's order the
+      participant is identified and enters the directory, but the action is
+      rejected. (An id that does not exist in Telegram at all makes
+      `getChatMember` fail as an API error → 503 `membership_check_failed`,
+      the fail-closed path of story 13; both outcomes reject the action.)
 - [ ] Membership is live, not cached: leave the test group → the next action
       returns 403; rejoin → actions work again.
 
