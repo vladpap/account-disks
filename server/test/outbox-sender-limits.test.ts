@@ -191,6 +191,103 @@ describe('outbox sender pacing (issue #37)', () => {
   });
 });
 
+describe('outbox sender per-minute group pacing (issue #37)', () => {
+  /**
+   * Inserts n pending intake rows (photo paths the fake client only
+   * records; no files on disk are needed).
+   *
+   * @param database The harness database to insert into.
+   * @param projectId The project the receipts belong to.
+   * @param mediaTypeId The media type of the receipts.
+   * @param count How many rows to queue.
+   */
+  function queueIntakeRows(
+    database: AppDatabase,
+    projectId: number,
+    mediaTypeId: number,
+    count: number,
+  ): void {
+    for (let index = 1; index <= count; index += 1) {
+      insertPendingOutboxRow(database, {
+        event: 'intake',
+        projectId,
+        mediaTypeId,
+        photoPath: `photos/2026-12/batch-${index}.jpg`,
+      });
+    }
+  }
+
+  it('keeps a burst of 21 sends within 20 per minute for the group', async () => {
+    const clock = createControllableClock(BASE_INSTANT);
+    const senderWait = createRecordingSenderWait(clock);
+    await withHarness(
+      async (harness) => {
+        const references = seedSenderReferences(harness.database);
+        // 21 events queue for one drain. Without pacing all 21 would be
+        // sent at the same instant, far past the ≤20 per minute per group
+        // limit (issue #18, decision #9).
+        queueIntakeRows(harness.database, references.projectId, references.diskTypeId, 21);
+
+        const summary = await harness.app.outboxSender.runCycle();
+
+        expect(summary.sentCount).toBe(21);
+        expect(harness.telegramClient.sentPhotoMessages).toHaveLength(21);
+        // The first 20 sends are paced one second apart (the per-second
+        // limit); the 21st must wait until a full minute has passed since
+        // the FIRST send: 20 sends occupy [0, 19000], so the 21st waits
+        // 60000 - 19000 = 41000 ms and lands exactly one minute after the
+        // first send.
+        expect(senderWait.requestedPauseMilliseconds).toEqual([
+          ...Array(19).fill(1000),
+          41000,
+        ]);
+        expect(clock.now().getTime() - BASE_INSTANT.getTime()).toBe(60000);
+        // Pacing slows the drain down; it does not drop or postpone rows.
+        const allRows = harness.database.select().from(outbox).all();
+        expect(allRows).toHaveLength(21);
+        expect(allRows.every((row) => row.status === 'sent')).toBe(true);
+      },
+      { clock, senderWait },
+    );
+  });
+
+  it('keeps the per-minute limit across drain cycles, not just within one', async () => {
+    const clock = createControllableClock(BASE_INSTANT);
+    const senderWait = createRecordingSenderWait(clock);
+    await withHarness(
+      async (harness) => {
+        const references = seedSenderReferences(harness.database);
+        // A burst of 20 events queues first; cycle 1 drains all of them
+        // (the per-second limit spaces them one second apart).
+        queueIntakeRows(harness.database, references.projectId, references.diskTypeId, 20);
+
+        const firstCycle = await harness.app.outboxSender.runCycle();
+        expect(firstCycle.sentCount).toBe(20);
+        expect(senderWait.requestedPauseMilliseconds).toEqual(Array(19).fill(1000));
+
+        // A 21st event arrives after the burst; cycle 2 finds it pending.
+        // The pacing history survives the cycle boundary: the 21st send
+        // still waits out the minute opened by the first send (41000 ms,
+        // landing exactly one minute after it).
+        insertPendingOutboxRow(harness.database, {
+          event: 'intake',
+          projectId: references.projectId,
+          mediaTypeId: references.diskTypeId,
+          photoPath: 'photos/2026-12/batch-21.jpg',
+        });
+        const secondCycle = await harness.app.outboxSender.runCycle();
+        expect(secondCycle.sentCount).toBe(1);
+        expect(senderWait.requestedPauseMilliseconds).toEqual([...Array(19).fill(1000), 41000]);
+        expect(clock.now().getTime() - BASE_INSTANT.getTime()).toBe(60000);
+        const allRows = harness.database.select().from(outbox).all();
+        expect(allRows).toHaveLength(21);
+        expect(allRows.every((row) => row.status === 'sent')).toBe(true);
+      },
+      { clock, senderWait },
+    );
+  });
+});
+
 describe('outbox sender 429 retries (issue #37)', () => {
   it('waits retry_after after a 429 and retries the same send', async () => {
     const clock = createControllableClock(BASE_INSTANT);
