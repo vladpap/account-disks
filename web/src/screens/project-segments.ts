@@ -54,6 +54,18 @@ export function isReceiptHandedOver(receipt: ReceiptListItem): boolean {
 }
 
 /**
+ * Whether a card belongs to the given segment: «в наличии» or
+ * «отдан заказчику», by the glossary derivations above.
+ *
+ * @param receipt The card to classify.
+ * @param segment The selected segment value.
+ * @returns True when the card belongs to the segment.
+ */
+export function isReceiptInSegment(receipt: ReceiptListItem, segment: SegmentValue): boolean {
+  return segment === 'in-stock' ? isReceiptInStock(receipt) : isReceiptHandedOver(receipt);
+}
+
+/**
  * Filters the project list down to the projects that qualify for the
  * current segment: those with at least one non-deleted card in the
  * segment's state.
@@ -73,9 +85,7 @@ export function filterProjectsBySegment(
     if (receipt.deletedAt !== null) {
       continue; // Deleted cards qualify nothing (the counter excludes them too).
     }
-    const isInSegment =
-      segment === 'in-stock' ? isReceiptInStock(receipt) : isReceiptHandedOver(receipt);
-    if (isInSegment) {
+    if (isReceiptInSegment(receipt, segment)) {
       projectIdsQualifying.add(receipt.projectId);
     }
   }

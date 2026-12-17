@@ -18,6 +18,14 @@ export const screenFrameStyles: Record<string, CSSProperties> = {
   searchRow: {
     padding: 'var(--spacing-3)',
   },
+  /**
+   * The date-filter row (ticket #42) sits directly below the search
+   * row, so it takes no top padding of its own; the search row's
+   * bottom padding already separates the two.
+   */
+  filterRow: {
+    padding: '0 var(--spacing-3) var(--spacing-3)',
+  },
   /** The rows area takes the remaining height and scrolls. */
   rows: {
     overflowY: 'auto',
