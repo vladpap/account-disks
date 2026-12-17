@@ -42,9 +42,7 @@ import { SYSTEM_STATUS_FAILURE_COPY } from './system-status-errors.js';
  * data): failed rows answer first — the server orders them that way
  * (story 21), so delivery problems are visible immediately without
  * sorting. The card column links to the card screen at
- * /admin/receipts/:receiptId, which ticket #50 registers; until that
- * screen lands the section's catch-all returns to the landing — an
- * expected intermediate state.
+ * /admin/receipts/:receiptId, which ticket #50 registers.
  *
  * The screen is read-only: there is no retry or resend affordance —
  * delivery of undelivered notifications is the sender's merit (issue

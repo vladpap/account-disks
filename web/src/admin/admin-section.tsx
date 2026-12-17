@@ -47,7 +47,8 @@ export interface AdminSectionProps {
   /**
    * The session API client (initData header attached); created once by
    * the auth gate. It is consumed by the CRM screens registered in this
-   * frame (issues #49–#57); the section landing does not use it yet.
+   * frame (issues #49–#57); the section landing does not use it — it is
+   * pure navigation.
    */
   apiClient: ApiClient;
 }

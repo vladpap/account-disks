@@ -33,10 +33,11 @@ export interface AdminNavItem {
 }
 
 /**
- * The planned CRM screens, in display order (ticket #48): the registry,
- * the global journal, the reference data, the administrators, and the
- * system status. Their screens arrive with tickets #49–#57; until then
- * the admin section redirects every path back to its landing.
+ * The CRM screens, in display order (ticket #48): the registry, the
+ * global journal, the reference data, the administrators, and the
+ * system status. Every entry's screen is registered in
+ * admin-section.tsx (tickets #49–#57, with the card detail route of
+ * #50); the section landing renders one row per entry.
  */
 export const ADMIN_NAV_ITEMS: ReadonlyArray<AdminNavItem> = [
   {
