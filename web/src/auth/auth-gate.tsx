@@ -66,7 +66,7 @@ export function AuthGate({ initData }: AuthGateProps) {
     return <CheckingScreen />;
   }
   if (state.kind === 'ready') {
-    return <AppShell />;
+    return <AppShell initData={initData} />;
   }
   return (
     <AuthFailureScreen

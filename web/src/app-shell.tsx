@@ -15,8 +15,25 @@ import { ProjectScreen } from './screens/project-screen.js';
  * whichever screen is current (overlay state). Unknown paths return to
  * the main screen; the frame has no other screens until tickets
  * #41–#46.
+ *
+ * The session credential (initData) flows from the gate to the action
+ * overlays so the intake form (issue #45) can submit through the same
+ * API client seam every request goes through.
  */
-export function AppShell() {
+
+/** Props of the application shell. */
+export interface AppShellProps {
+  /** The Telegram WebApp initData read at bootstrap. */
+  initData: string;
+}
+
+/**
+ * Renders the routed screens with the action overlays beside them.
+ *
+ * @param props The initData the overlays' API client is built from.
+ * @returns The router frame with the action overlays mounted beside it.
+ */
+export function AppShell({ initData }: AppShellProps) {
   return (
     <BrowserRouter>
       <Routes>
@@ -24,7 +41,7 @@ export function AppShell() {
         <Route path="/project/:projectId" element={<ProjectScreen />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-      <ActionOverlays />
+      <ActionOverlays initData={initData} />
     </BrowserRouter>
   );
 }

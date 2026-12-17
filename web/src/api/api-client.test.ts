@@ -81,6 +81,43 @@ describe('createApiClient', () => {
     expect(apiError.code).toBe('not_a_chat_member');
   });
 
+  it('carries the envelope field details on the ApiError (issue #45)', async () => {
+    const { fetchImpl } = createRecordingFetch(() =>
+      jsonResponse(400, {
+        error: {
+          code: 'validation_failed',
+          message: 'Validation failed',
+          details: [
+            { path: 'quantity', message: 'Quantity must be at least 1' },
+            { path: 'mediaTypeId', message: 'Media type is required' },
+          ],
+        },
+      }),
+    );
+    const client = createApiClient(INIT_DATA, fetchImpl);
+
+    const error = await client.request('/api/receipts').catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).code).toBe('validation_failed');
+    expect((error as ApiError).details).toEqual([
+      { path: 'quantity', message: 'Quantity must be at least 1' },
+      { path: 'mediaTypeId', message: 'Media type is required' },
+    ]);
+  });
+
+  it('leaves details undefined when the envelope carries none', async () => {
+    const { fetchImpl } = createRecordingFetch(() =>
+      jsonResponse(400, { error: { code: 'photo_required', message: 'A photo is required' } }),
+    );
+    const client = createApiClient(INIT_DATA, fetchImpl);
+
+    const error = await client.request('/api/receipts').catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).details).toBeUndefined();
+  });
+
   it('falls back to the http_error code when the failure body is not the envelope', async () => {
     const { fetchImpl } = createRecordingFetch(
       () => new Response('<html>gateway error</html>', { status: 502 }),

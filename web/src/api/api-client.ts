@@ -22,24 +22,46 @@
  */
 export const INIT_DATA_HEADER_NAME = 'x-telegram-init-data';
 
+/**
+ * One per-field failure detail from the error envelope; the server sends
+ * them only on 400 validation_failed ({ path, message }, dot-separated
+ * paths — server/src/error-handler.ts). The message is English and for
+ * developers; the UI maps the path to Russian text (issue #45).
+ */
+export interface ApiErrorDetail {
+  /** Dot-separated field path, e.g. 'quantity'; '' for a form-level rule. */
+  path: string;
+  /** The server's English detail message (developer-facing only). */
+  message: string;
+}
+
 /** An API failure with the HTTP status and the envelope's error code. */
 export class ApiError extends Error {
   /** HTTP status of the failed response. */
   readonly status: number;
   /** Machine-readable code from the error envelope ('http_error' fallback). */
   readonly code: string;
+  /** Per-field failure details, when the envelope carried them. */
+  readonly details: ReadonlyArray<ApiErrorDetail> | undefined;
 
   /**
    * @param status HTTP status of the failed response.
    * @param code Error code; the envelope's code, or 'http_error' when the
    *   body was not the structured envelope.
    * @param message The envelope's English message (developer-facing only).
+   * @param details The envelope's field details, when present.
    */
-  constructor(status: number, code: string, message: string) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    details?: ReadonlyArray<ApiErrorDetail>,
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -93,17 +115,41 @@ export function createApiClient(
 async function toApiError(response: Response): Promise<ApiError> {
   let code = 'http_error';
   let message = '';
+  let details: ApiErrorDetail[] | undefined;
   try {
     const body: unknown = await response.json();
-    const envelope = (body as { error?: { code?: unknown; message?: unknown } } | null)?.error;
+    const envelope = (body as { error?: { code?: unknown; message?: unknown; details?: unknown } } | null)?.error;
     if (typeof envelope?.code === 'string') {
       code = envelope.code;
     }
     if (typeof envelope?.message === 'string') {
       message = envelope.message;
     }
+    details = parseErrorDetails(envelope?.details);
   } catch {
     // The body was not JSON; the fallback code stands.
   }
-  return new ApiError(response.status, code, message);
+  return new ApiError(response.status, code, message, details);
+}
+
+/**
+ * Keeps only the well-formed entries of the envelope's details array;
+ * anything else (a non-array, malformed entries) is dropped so the
+ * message mapping never sees junk.
+ *
+ * @param value The envelope's details value.
+ * @returns The well-formed details, or undefined when there are none.
+ */
+function parseErrorDetails(value: unknown): ApiErrorDetail[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const details: ApiErrorDetail[] = [];
+  for (const entry of value) {
+    const detail = entry as { path?: unknown; message?: unknown } | null;
+    if (typeof detail?.path === 'string' && typeof detail?.message === 'string') {
+      details.push({ path: detail.path, message: detail.message });
+    }
+  }
+  return details.length > 0 ? details : undefined;
 }
