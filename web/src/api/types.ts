@@ -7,6 +7,7 @@
  * the client consumes, mirroring the server interfaces one by one so a
  * field rename breaks the build here instead of at runtime:
  *
+ * - CurrentMember ← server/src/routes/me.ts (CurrentMemberResponse)
  * - ProjectSummary ← server/src/routes/projects.ts (ProjectSummary)
  * - ReceiptListItem ← server/src/routes/receipts.ts (ReceiptCard + deletedAt
  *   + authorName; the server mirrors of domain/receipts.ts)
@@ -17,6 +18,19 @@
  * createdAt timestamp are typed as string on purpose: the calendar
  * meaning lives in formatBusinessDate, not in the type system.
  */
+
+/**
+ * The current member of GET /api/me (issue #48): captured once per
+ * launch by the auth gate. The isAdmin flag decides whether the admin
+ * section shows (admin/admin-access.ts) — hiding only, the API is the
+ * real guard: every admin endpoint enforces the role server-side.
+ */
+export interface CurrentMember {
+  /** Telegram user id; matches users.telegram_user_id. */
+  readonly telegramUserId: number;
+  /** Whether the member is an administrator (glossary: «Администратор»). */
+  readonly isAdmin: boolean;
+}
 
 /** One project row of GET /api/projects, ordered by name ASC. */
 export interface ProjectSummary {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { createApiClient, type ApiClient } from '../api/api-client.js';
+import type { CurrentMember } from '../api/types.js';
 import { AppShell } from '../app-shell.js';
 import { mapThrownAuthFailureToState, type AuthFailureState } from './auth-state.js';
 import { AuthFailureScreen, CheckingScreen } from './auth-screens.js';
@@ -9,12 +10,14 @@ import { AuthFailureScreen, CheckingScreen } from './auth-screens.js';
  *
  * Inside Telegram the gate verifies the session exactly once per launch:
  * GET /api/me with the initData header (the response shape mirrors
- * CurrentMemberResponse in server/src/routes/me.ts; the data screens of
- * tickets #41 onward consume the member payload themselves). The
- * server's answer decides what the user sees — a real condition, never
- * a simulated state:
+ * CurrentMemberResponse in server/src/routes/me.ts, typed as
+ * CurrentMember). The gate captures the member payload — the Telegram
+ * id and the isAdmin flag — and hands it to the app shell: the role
+ * decides whether the admin section shows (issue #48; hiding only, the
+ * API is the real guard). The server's answer decides what the user
+ * sees — a real condition, never a simulated state:
  *
- * - 200 → the app shell renders;
+ * - 200 → the app shell renders with the member;
  * - 401/403/503 → the mapped AuthFailureState screen (see auth-state.ts);
  * - a network failure (fetch itself throws before any response) → the
  *   network-failure state, whose copy names the connection: the cause
@@ -35,7 +38,10 @@ export interface AuthGateProps {
 }
 
 /** The gate's internal state: checking, authenticated, or failed. */
-type GateState = { kind: 'checking' } | { kind: 'ready' } | { kind: 'failed'; failure: AuthFailureState };
+type GateState =
+  | { kind: 'checking' }
+  | { kind: 'ready'; member: CurrentMember }
+  | { kind: 'failed'; failure: AuthFailureState };
 
 /**
  * Runs the session check and renders the matching screen.
@@ -52,8 +58,10 @@ export function AuthGate({ initData }: AuthGateProps) {
   const checkSession = useCallback(async (): Promise<void> => {
     setState({ kind: 'checking' });
     try {
-      await apiClient.request<{ telegramUserId: number; isAdmin: boolean }>('/api/me');
-      setState({ kind: 'ready' });
+      // The member payload is captured (issue #48): the isAdmin flag
+      // travels to the shell, which gates the admin section with it.
+      const member = await apiClient.request<CurrentMember>('/api/me');
+      setState({ kind: 'ready', member });
     } catch (error) {
       // An ApiError maps by its status; a thrown value without a
       // response is a network failure (see mapThrownAuthFailureToState).
@@ -69,7 +77,7 @@ export function AuthGate({ initData }: AuthGateProps) {
     return <CheckingScreen />;
   }
   if (state.kind === 'ready') {
-    return <AppShell apiClient={apiClient} />;
+    return <AppShell apiClient={apiClient} member={state.member} />;
   }
   return (
     <AuthFailureScreen
