@@ -62,3 +62,19 @@ export function requireAuthenticatedMember(request: FastifyRequest): Member {
 export const requireMember: preHandlerHookHandler = async (request) => {
   requireAuthenticatedMember(request);
 };
+
+/**
+ * Route guard that rejects requests from members without the administrator
+ * role (glossary: «Администратор»).
+ *
+ * Compose it as a route-level preHandler behind authentication:
+ * `preHandler: requireAdmin`. Answers 403 with code "forbidden" through the
+ * unified error handler. Domain operations may still re-check the role
+ * themselves; this guard covers route-level rejection of participants.
+ */
+export const requireAdmin: preHandlerHookHandler = async (request) => {
+  const member = requireAuthenticatedMember(request);
+  if (!member.isAdmin) {
+    throw new HttpError(403, 'forbidden', 'Administrator role is required');
+  }
+};
