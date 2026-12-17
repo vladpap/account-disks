@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, isNotNull, isNull, lte } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lte } from 'drizzle-orm';
 import type { Member } from '../auth/member.js';
 import type { AppDatabase, TransactionScope } from '../db/client.js';
 import { HttpError } from '../errors.js';
@@ -7,6 +7,7 @@ import {
   mediaTypes,
   outbox,
   receipts,
+  users,
   type ChangeLogAction,
   type OutboxEvent,
   type ReceiptKind,
@@ -807,6 +808,33 @@ export interface ReceiptListFilter {
 export interface ReceiptListItem extends ReceiptCard {
   /** Soft-delete stamp (UTC, ISO 8601); null while the card is in the registry. */
   deletedAt: string | null;
+  /**
+   * Display name of the card's author, resolved from the users directory
+   * (issue #71): `firstName (@username)` when the user has a Telegram
+   * username, plain `firstName` when it is null. The username disambiguates
+   * members who share a first name; the label degrades gracefully without
+   * one.
+   *
+   * One label per card, as the card view (story 12) needs: an intake card
+   * shows its intake author — also after handover, which adds the handover
+   * author as a separate fact — while «свои носители» cards are born handed
+   * over with no intake author, so their author is the handover author.
+   */
+  authorName: string;
+}
+
+/**
+ * Formats a users-directory row into the card's display author name
+ * (issue #71): `firstName (@username)` when the user has a Telegram
+ * username, plain `firstName` when it is null.
+ *
+ * @param directoryUser The users-directory row of the author.
+ * @returns The display name the card list exposes.
+ */
+function formatAuthorName(directoryUser: { firstName: string; username: string | null }): string {
+  return directoryUser.username === null
+    ? directoryUser.firstName
+    : `${directoryUser.firstName} (@${directoryUser.username})`;
 }
 
 /**
@@ -816,10 +844,19 @@ export interface ReceiptListItem extends ReceiptCard {
  * read: deleted cards are invisible to participants and visible to
  * administrators.
  *
+ * Every item carries its display author name (issue #71), resolved in one
+ * batched lookup against the users directory: the intake author, or the
+ * handover author for «свои носители» cards, which are born handed over
+ * with no intake author.
+ *
  * @param database The database to query.
  * @param filter The validated list filters; absent keys do not restrict.
  * @param viewer The authenticated member reading the list.
  * @returns The matching cards, newest first (creation time, id as tie-break).
+ * @throws Plain Error when an author id has no directory row — unreachable
+ *   while the data model holds: every card records an author at creation
+ *   and the users foreign key keeps the directory row alive (same pattern
+ *   as the admin flag read in the Telegram member resolver).
  */
 export function listReceipts(
   database: AppDatabase,
@@ -845,13 +882,47 @@ export function listReceipts(
   if (filter.handoverDateTo !== undefined) {
     conditions.push(lte(receipts.handoverDate, filter.handoverDateTo));
   }
-  return database
+  const rows = database
     .select()
     .from(receipts)
     .where(conditions.length > 0 ? and(...conditions) : undefined)
     .orderBy(desc(receipts.createdAt), desc(receipts.id))
-    .all()
-    .map((row) => ({ ...toReceiptCard(row), deletedAt: row.deletedAt }));
+    .all();
+
+  // Resolve the display author names in one batched lookup (issue #71):
+  // an intake card is attributed to its intake author; «свои носители»
+  // have no intake author, so their author is the handover author.
+  const authorIds = [
+    ...new Set(
+      rows
+        .map((row) => row.intakeAuthorId ?? row.handoverAuthorId)
+        .filter((authorId): authorId is number => authorId !== null),
+    ),
+  ];
+  const directoryUsers =
+    authorIds.length === 0
+      ? []
+      : database
+          .select({
+            telegramUserId: users.telegramUserId,
+            firstName: users.firstName,
+            username: users.username,
+          })
+          .from(users)
+          .where(inArray(users.telegramUserId, authorIds))
+          .all();
+  const authorNameByUserId = new Map(
+    directoryUsers.map((directoryUser) => [directoryUser.telegramUserId, formatAuthorName(directoryUser)]),
+  );
+
+  return rows.map((row) => {
+    const authorId = row.intakeAuthorId ?? row.handoverAuthorId;
+    const authorName = authorId === null ? undefined : authorNameByUserId.get(authorId);
+    if (authorName === undefined) {
+      throw new Error(`Author of receipt ${row.id} is missing from the users directory`);
+    }
+    return { ...toReceiptCard(row), deletedAt: row.deletedAt, authorName };
+  });
 }
 
 /**

@@ -5,11 +5,13 @@ import { registerMemberAuthentication, type MemberResolver } from './auth/middle
 import type { AppDatabase } from './db/client.js';
 import { MAX_PHOTO_BYTES } from './domain/photos.js';
 import { registerErrorHandling } from './error-handler.js';
+import { createSpaHistoryFallback, registerSpaStaticServing } from './spa/static-serving.js';
 import { registerAdministratorRoutes } from './routes/administrators.js';
 import { registerChangeLogRoutes } from './routes/change-log.js';
 import { registerHealthRoute } from './routes/health.js';
 import { registerCurrentMemberRoute } from './routes/me.js';
 import { registerMediaTypeRoutes } from './routes/media-types.js';
+import { registerPhotoRoutes } from './routes/photos.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerReceiptAdminRoutes } from './routes/receipts-admin.js';
 import { registerReceiptPhotoRoutes } from './routes/receipts-photo.js';
@@ -64,6 +66,15 @@ export interface AppDependencies {
    * real time.
    */
   senderWait: SenderWait;
+  /**
+   * Root directory of the built SPA to serve statically (issue #40, ADR
+   * 0001: one process serves the API and the mini app). Optional: when
+   * omitted the application serves no static files and keeps its API-only
+   * behavior, which is what development without a web build and the test
+   * harness use. The production entry point resolves it from the SPA_DIR
+   * environment variable (src/index.ts).
+   */
+  spaDirectory?: string;
 }
 
 /**
@@ -95,7 +106,15 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
   // takes an existing instance through `loggerInstance`, not `logger`
   // (which only accepts a configuration object).
   const app = Fastify({ loggerInstance: dependencies.logger });
-  registerErrorHandling(app);
+  // The SPA history fallback (issue #40) joins the not-found pipeline
+  // through the error handler's seam: unknown non-API GET requests get
+  // the app shell, everything else keeps the structured JSON 404. Without
+  // a configured SPA directory the pipeline stays API-only.
+  const spaDirectory = dependencies.spaDirectory;
+  registerErrorHandling(app, {
+    notFoundFallback:
+      spaDirectory !== undefined ? createSpaHistoryFallback({ spaDirectory }) : undefined,
+  });
   registerMemberAuthentication(app, dependencies.memberResolver);
   // The outbox sender worker (issue #36) is built here from the injected
   // dependencies — the single composition point — so both production and
@@ -118,7 +137,17 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
   registerReceiptRoutes(app, dependencies.database, dependencies.photoStorageDirectory);
   registerReceiptAdminRoutes(app, dependencies.database);
   registerReceiptPhotoRoutes(app, dependencies.database, dependencies.photoStorageDirectory);
+  registerPhotoRoutes(app, dependencies.photoStorageDirectory);
   registerAdministratorRoutes(app, dependencies.database);
   registerChangeLogRoutes(app, dependencies.database);
+  // Static SPA serving (issue #40) registers last: its wildcard route
+  // serves the built mini app at the '/' prefix while the API routes keep
+  // router priority; paths without a file fall through to the history
+  // fallback wired into the error handler above (see
+  // src/spa/static-serving.ts). Without a configured directory the
+  // application keeps the API-only behavior.
+  if (spaDirectory !== undefined) {
+    registerSpaStaticServing(app, { spaDirectory });
+  }
   return app;
 }

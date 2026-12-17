@@ -1,7 +1,10 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildApp } from './app.js';
 import { createTelegramMemberResolver } from './auth/telegram-member-resolver.js';
 import { openDatabase } from './db/client.js';
 import { createAppLogger } from './logging/logger.js';
+import { isSpaBuildPresent } from './spa/static-serving.js';
 import { systemClock } from './telegram/clock.js';
 import { readTelegramConfigFromEnvironment } from './telegram/config.js';
 import { createGrammyTelegramClient } from './telegram/grammy-client.js';
@@ -21,6 +24,12 @@ import { systemSenderWait } from './telegram/sender-wait.js';
  * - PHOTO_STORAGE_DIR: root directory the `photos/` tree lives under
  *   (default DEFAULT_PHOTO_STORAGE_DIR, relative to the working
  *   directory; created on first upload).
+ * - SPA_DIR: root directory of the built mini app SPA to serve
+ *   statically (issue #40, ADR 0001); default
+ *   DEFAULT_SPA_DIRECTORY, resolved from this module's location so the
+ *   server finds `<repository root>/web/dist` whether it runs from
+ *   src/ (tsx) or dist/ (node). When the directory holds no build, the
+ *   server logs a warning and serves the API only.
  * - TELEGRAM_BOT_TOKEN: bot token from @BotFather; required (issue #33).
  * - TELEGRAM_GROUP_CHAT_ID: id of the group chat the bot posts to and
  *   checks membership in; required (issue #33).
@@ -33,6 +42,16 @@ import { systemSenderWait } from './telegram/sender-wait.js';
 const DEFAULT_PORT = 3000;
 const DEFAULT_DATABASE_PATH = 'data/disks.db';
 const DEFAULT_PHOTO_STORAGE_DIR = 'data/photos';
+
+/**
+ * Default location of the built SPA (issue #40, ADR 0001):
+ * `<repository root>/web/dist`, resolved from this module's own directory
+ * so the answer does not depend on the working directory — the server
+ * runs either from `server/src` (tsx dev) or `server/dist` (node prod),
+ * and both sit one level below the repository root.
+ */
+const SERVER_PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DEFAULT_SPA_DIRECTORY = path.join(SERVER_PACKAGE_ROOT, '..', 'web', 'dist');
 
 /**
  * How often the outbox sender worker drains pending rows (issue #36). One
@@ -90,6 +109,19 @@ const memberResolver = createTelegramMemberResolver({
   logger,
 });
 
+// Static SPA serving (issue #40, ADR 0001): one process serves the API
+// and the built mini app. A missing or misconfigured build directory is
+// not fatal — the server warns and keeps serving the API only, so `dev`
+// runs without a web build stay possible.
+const spaDirectory = process.env.SPA_DIR ?? DEFAULT_SPA_DIRECTORY;
+const serveSpa = isSpaBuildPresent(spaDirectory);
+if (!serveSpa) {
+  logger.warn(
+    { spaDirectory },
+    'No built SPA found; serving the API only. Set SPA_DIR to the web build directory.',
+  );
+}
+
 const app = buildApp({
   database,
   memberResolver,
@@ -100,6 +132,7 @@ const app = buildApp({
   // Real-time pause seam for the sender's pacing gaps and 429 retry_after
   // waits (issue #37); tests inject a recording wait instead.
   senderWait: systemSenderWait,
+  spaDirectory: serveSpa ? spaDirectory : undefined,
 });
 
 try {

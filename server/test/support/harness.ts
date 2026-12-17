@@ -91,6 +91,13 @@ export interface TestHarnessOptions {
    * a controllable clock instead.
    */
   senderWait?: SenderWait;
+  /**
+   * Root directory of a built SPA to serve statically (issue #40, ADR
+   * 0001). When omitted, the application serves no static files and keeps
+   * its API-only behavior; SPA-serving tests point it at a temporary
+   * directory holding an index.html and asset fixtures.
+   */
+  spaDirectory?: string;
 }
 
 /**
@@ -221,6 +228,7 @@ export function createTestHarness(options: TestHarnessOptions = {}): TestHarness
     clock,
     logger,
     senderWait,
+    spaDirectory: options.spaDirectory,
   });
 
   return {
