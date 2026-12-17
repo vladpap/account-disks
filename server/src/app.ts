@@ -1,5 +1,5 @@
 import Fastify from 'fastify';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import multipart from '@fastify/multipart';
 import { registerMemberAuthentication, type MemberResolver } from './auth/middleware.js';
 import type { AppDatabase } from './db/client.js';
@@ -8,11 +8,27 @@ import { registerErrorHandling } from './error-handler.js';
 import { registerAdministratorRoutes } from './routes/administrators.js';
 import { registerChangeLogRoutes } from './routes/change-log.js';
 import { registerHealthRoute } from './routes/health.js';
+import { registerCurrentMemberRoute } from './routes/me.js';
 import { registerMediaTypeRoutes } from './routes/media-types.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerReceiptAdminRoutes } from './routes/receipts-admin.js';
 import { registerReceiptPhotoRoutes } from './routes/receipts-photo.js';
 import { registerReceiptRoutes } from './routes/receipts.js';
+import type { Clock } from './telegram/clock.js';
+import type { TelegramClient } from './telegram/client.js';
+import { createOutboxSender, type OutboxSender } from './telegram/outbox-sender.js';
+import type { SenderWait } from './telegram/sender-wait.js';
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    /**
+     * The outbox sender worker (issue #36). Built here from the injected
+     * dependencies and decorated so the production entry point can drive
+     * its drain loop and the integration tests can call runCycle directly.
+     */
+    outboxSender: OutboxSender;
+  }
+}
 
 /** Everything the application needs from its environment. */
 export interface AppDependencies {
@@ -22,6 +38,32 @@ export interface AppDependencies {
   memberResolver: MemberResolver;
   /** Root directory the `photos/` tree lives under (issue #24). */
   photoStorageDirectory: string;
+  /**
+   * Telegram client for chat-membership checks and group notifications
+   * (issue #33). Production runs the grammY implementation; tests
+   * substitute a fake (decision #15).
+   */
+  telegramClient: TelegramClient;
+  /**
+   * Source of "now" for rate limiting and retries (issue #33); injected so
+   * sender tests never depend on real time.
+   */
+  clock: Clock;
+  /**
+   * Structured JSON logger (issue #33); Fastify writes request logs through
+   * it. Typed as Fastify's logger contract, not pino's class, so the
+   * application depends on the logger interface only; production injects
+   * the pino logger from src/logging/logger.ts.
+   */
+  logger: FastifyBaseLogger;
+  /**
+   * Pause seam for the outbox sender (issue #37): pacing gaps and 429
+   * `retry_after` waits go through it instead of a timer the sender owns.
+   * Production injects systemSenderWait; tests inject a wait that records
+   * the pauses and advances the injected clock, so no test depends on
+   * real time.
+   */
+  senderWait: SenderWait;
 }
 
 /**
@@ -35,15 +77,42 @@ export interface AppDependencies {
  * limit is the photo limit itself, so an oversized upload is rejected by the
  * parser and the route maps it to the stable "photo_too_large" code.
  *
+ * The Telegram client and the clock join the composition here (issue #33):
+ * they are injected like every other dependency through AppDependencies and
+ * never constructed inside the application. The outbox sender worker
+ * (issue #36) is the one subsystem built FROM those dependencies here,
+ * because it needs the database, the client, the photo root, the clock, and
+ * the logger together; it is the one dependency decorated on the instance,
+ * because the production entry point and the tests drive it directly.
+ *
  * @param dependencies Environment services injected into the application.
  * @returns A configured Fastify instance, not yet listening.
  */
 export function buildApp(dependencies: AppDependencies): FastifyInstance {
-  const app = Fastify({ logger: false });
+  // The injected pino logger turns Fastify request logging and the error
+  // handler's logs into JSON lines (issue #33, decision #16); redaction of
+  // the bot token and initData is configured in the logger itself. Fastify
+  // takes an existing instance through `loggerInstance`, not `logger`
+  // (which only accepts a configuration object).
+  const app = Fastify({ loggerInstance: dependencies.logger });
   registerErrorHandling(app);
   registerMemberAuthentication(app, dependencies.memberResolver);
+  // The outbox sender worker (issue #36) is built here from the injected
+  // dependencies — the single composition point — so both production and
+  // the test harness get the same worker. It performs no I/O on creation;
+  // the caller drives runCycle (production loops, tests call directly).
+  const outboxSender = createOutboxSender({
+    database: dependencies.database,
+    telegramClient: dependencies.telegramClient,
+    photoStorageDirectory: dependencies.photoStorageDirectory,
+    clock: dependencies.clock,
+    logger: dependencies.logger,
+    senderWait: dependencies.senderWait,
+  });
+  app.decorate('outboxSender', outboxSender);
   void app.register(multipart, { limits: { fileSize: MAX_PHOTO_BYTES } });
   registerHealthRoute(app);
+  registerCurrentMemberRoute(app);
   registerMediaTypeRoutes(app, dependencies.database);
   registerProjectRoutes(app, dependencies.database);
   registerReceiptRoutes(app, dependencies.database, dependencies.photoStorageDirectory);
