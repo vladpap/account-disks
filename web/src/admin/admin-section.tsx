@@ -13,6 +13,7 @@ import { Icon } from '@astryxdesign/core/Icon';
 import { List, ListItem } from '@astryxdesign/core/List';
 import type { ApiClient } from '../api/api-client.js';
 import { ADMIN_NAV_ITEMS, ADMIN_SECTION_ROOT_PATH } from './admin-nav.js';
+import { ReferenceDataScreen } from './reference-data/reference-data-screen.js';
 
 /**
  * The admin section frame (issue #48, spec #20): the routes under
@@ -56,6 +57,11 @@ export function AdminSection({ apiClient }: AdminSectionProps) {
   return (
     <Routes>
       <Route index element={<AdminLandingScreen />} />
+      {/* The справочники screen (issue #54): projects and media types. */}
+      <Route
+        path="reference-data"
+        element={<ReferenceDataScreen apiClient={apiClient} />}
+      />
       {/* The screens of tickets #49–#57 register here; every other
           path (a registry row before its screen exists, a stale deep
           link) returns to the section landing. */}
