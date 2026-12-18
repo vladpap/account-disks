@@ -84,8 +84,9 @@ export interface GrammyTelegramClientOptions {
  *
  * The abort signal travels with the request, so the underlying fetch is
  * cancelled instead of leaking; a fetch that already carries a signal of
- * its own gets both combined. A hung request surfaces as an AbortError,
- * which toTelegramClientError maps onto TelegramClientError — callers keep
+ * its own gets both combined. A hung request surfaces as a cancellation
+ * error — AbortSignal.timeout aborts with a TimeoutError DOMException —
+ * which toTelegramClientError maps onto TelegramClientError; callers keep
  * their existing fail-closed and retry semantics (issue #18, stories 13
  * and 17).
  *
