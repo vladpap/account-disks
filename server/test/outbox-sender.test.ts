@@ -429,12 +429,20 @@ describe('outbox sender worker loop (issue #36)', () => {
     cycleCount: () => number;
   } {
     let cycles = 0;
+    // The worker loop never reads the liveness marker (ticket #59 reads it
+    // through /healthz, which these loop tests do not exercise), so the
+    // stub just keeps the interface complete by refreshing it per cycle.
+    let lastActivityAt = new Date(0);
     return {
       sender: {
         async runCycle() {
           cycles += 1;
+          lastActivityAt = new Date();
           await onCycle(cycles);
           return { examinedCount: 0, sentCount: 0, failedCount: 0 };
+        },
+        getLastActivityAt() {
+          return lastActivityAt;
         },
       },
       cycleCount: () => cycles,
