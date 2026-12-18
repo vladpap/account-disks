@@ -14,8 +14,12 @@
 #      the -wal/-shm companions are deliberately NOT shipped, because
 #      they are not the source of truth and would confuse a restore.
 #   2. Uploads one timestamped snapshot directory to the remote:
-#      the database copy, the photos tree, the deployment .env, and
-#      the current marker file.
+#      the database copy, the photos tree, the deployment .env, the
+#      current marker file, and a manifest.json baseline (per-table
+#      record counts of the snapshot plus the photo file count and
+#      total photo bytes — ticket #64's restore check compares the
+#      restored data against it; see the manifest step below and
+#      docs/backup.md).
 #   3. Applies retention: keeps the BACKUP_RETENTION_COUNT most
 #      recent snapshots on the remote and deletes older ones.
 #   4. Only after all of the above succeeds, rewrites the marker file
@@ -68,6 +72,14 @@ SNAPSHOT_NAME_PATTERN='^[0-9]{8}T[0-9]{6}Z$'
 # lives directly in the data directory and holds one UTC ISO 8601 line.
 MARKER_FILE_NAME='last-backup.txt'
 MARKER_TIMESTAMP_FORMAT='%Y-%m-%dT%H:%M:%S.000Z'
+
+# Snapshot manifest (ticket #64): a baseline file written INTO every
+# snapshot so the weekly restore-verification job can compare the
+# restored database's record counts against the state at backup time.
+# The format is documented in docs/backup.md and parsed by
+# ops/restore-check/restore-check.sh — keep the one-key-per-line JSON
+# layout stable.
+MANIFEST_FILE_NAME='manifest.json'
 
 # Network guards so a dead server can never hang the weekly job.
 SFTP_CONNECT_TIMEOUT_SECONDS=30
@@ -243,6 +255,89 @@ delete_remote_directory_tree() {
   run_sftp_session "$rmdir_command_file" "retention: remove emptied directories" || return 1
 }
 
+# Writes the snapshot manifest (ticket #64): a small JSON baseline that
+# the weekly restore-verification job (ops/restore-check/restore-check.sh)
+# compares the restored snapshot against. It records, for the snapshot
+# content just prepared:
+#
+#   - recordCounts: one row count per non-system table of the consistent
+#     database copy (the same sqlite3 CLI used for ".backup" above), so
+#     the counts always describe exactly what ships in the snapshot;
+#   - photos: the file count and total bytes of the photos tree.
+#
+# The JSON layout is one key per line and is parsed by the restore check
+# with sed — keep it stable (contract documented in docs/backup.md).
+# Snapshots created before this change carry NO manifest; the restore
+# check then falls back to a degraded mode (docs/restore-check.md).
+#
+# Arguments: $1 = manifest file path to write, $2 = snapshot directory
+#   name, $3 = consistent database copy path, $4 = photos directory
+#   (may not exist — then the photo counts are zero).
+# Returns: 0 on success; the run aborts via fail() on any sqlite3 error.
+build_snapshot_manifest() {
+  local manifest_path="$1"
+  local snapshot_name="$2"
+  local database_copy_path="$3"
+  local photos_directory_path="$4"
+
+  # One row count per non-system table, alphabetical (the query orders
+  # by name). Table names come from sqlite_master of the copy the
+  # manifest describes, so they can never drift from the snapshot.
+  local table_name_list
+  table_name_list="$(sqlite3 "$database_copy_path" \
+    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")" \
+    || fail "sqlite3 failed to list tables of the snapshot copy"
+
+  local -a record_count_entries=()
+  local table_name table_row_count
+  while IFS= read -r table_name; do
+    [ -n "$table_name" ] || continue
+    table_row_count="$(sqlite3 "$database_copy_path" \
+      "SELECT COUNT(*) FROM \"$table_name\";")" \
+      || fail "sqlite3 failed to count rows of table $table_name"
+    record_count_entries+=("    \"$table_name\": $table_row_count")
+  done <<< "$table_name_list"
+
+  if [ "${#record_count_entries[@]}" -eq 0 ]; then
+    fail "the snapshot database copy contains no tables — refusing to write an empty manifest"
+  fi
+
+  # Photo file count and total bytes. GNU find (the VPS) reports sizes
+  # with -printf; BSD find (workstation demos) has no -printf, so fall
+  # back to wc -c and skip the batch "total" lines it prints. A file
+  # literally named "total" would defeat that filter — impossible for
+  # the uuid-named photo tree the contour writes.
+  local photo_file_count=0
+  local photo_total_bytes=0
+  if [ -d "$photos_directory_path" ]; then
+    photo_file_count="$(find "$photos_directory_path" -type f | grep -c '')"
+    photo_total_bytes="$(find "$photos_directory_path" -type f -printf '%s\n' 2>/dev/null \
+      | awk '{ total += $1 } END { print total + 0 }')"
+    if [ -z "$photo_total_bytes" ]; then
+      photo_total_bytes="$(find "$photos_directory_path" -type f -exec wc -c {} + 2>/dev/null \
+        | awk '$2 != "total" { total += $1 } END { print total + 0 }')"
+    fi
+    [ -n "$photo_total_bytes" ] || fail "cannot measure the photos tree: $photos_directory_path"
+  fi
+
+  local record_count_body
+  record_count_body="$(printf '%s,\n' "${record_count_entries[@]}" | sed '$ s/,$//')"
+
+  {
+    printf '{\n'
+    printf '  "generatedAt": "%s",\n' "$(date -u +"$MARKER_TIMESTAMP_FORMAT")"
+    printf '  "snapshotName": "%s",\n' "$snapshot_name"
+    printf '  "recordCounts": {\n'
+    printf '%s\n' "$record_count_body"
+    printf '  },\n'
+    printf '  "photos": {\n'
+    printf '    "fileCount": %s,\n' "$photo_file_count"
+    printf '    "totalBytes": %s\n' "$photo_total_bytes"
+    printf '  }\n'
+    printf '}\n'
+  } > "$manifest_path"
+}
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -341,6 +436,14 @@ log "database copy taken: $(basename "$CONSISTENT_DB_PATH") ($(wc -c < "$CONSIST
 SNAPSHOT_NAME="$(date -u '+%Y%m%dT%H%M%SZ')"
 SNAPSHOT_REMOTE_PATH="$BACKUP_REMOTE_DIR/$SNAPSHOT_NAME"
 
+# The manifest baseline (ticket #64) is computed from the snapshot
+# content prepared above — the consistent database copy and the photos
+# tree — and ships inside the snapshot itself.
+MANIFEST_PATH="$STAGING_DIR/$MANIFEST_FILE_NAME"
+build_snapshot_manifest "$MANIFEST_PATH" "$SNAPSHOT_NAME" \
+  "$CONSISTENT_DB_PATH" "$BACKUP_PHOTOS_DIR"
+log "snapshot manifest written: per-table record counts + photo file count/bytes"
+
 UPLOAD_COMMANDS="$STAGING_DIR/upload-sftp.commands"
 {
   # Enter the remote base directory (must already exist — created once
@@ -350,6 +453,9 @@ UPLOAD_COMMANDS="$STAGING_DIR/upload-sftp.commands"
   printf 'cd %s\n' "\"$SNAPSHOT_NAME\""
   printf 'put %s %s\n' "\"$CONSISTENT_DB_PATH\"" '"disks.db"'
   printf 'put %s %s\n' "\"$BACKUP_APP_ENV_FILE\"" '"env"'
+  # The restore-verification baseline (ticket #64): lives inside the
+  # snapshot so verification needs no second source of truth.
+  printf 'put %s %s\n' "\"$MANIFEST_PATH\"" "\"$MANIFEST_FILE_NAME\""
   # The marker file is part of the data directory; ship it as-is (it
   # holds the PREVIOUS run's mark at this point).
   if [ -f "$BACKUP_DATA_DIR/$MARKER_FILE_NAME" ]; then

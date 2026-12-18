@@ -1,0 +1,6 @@
+# The restore-check config file holds the SFTP password and the
+# heartbeat ping URL, both secrets (the key of the alert channel):
+# they live on the spare server with mode 600 and are never committed
+# (docs/restore-check.md). The template with placeholders stays
+# committed as restore-check.conf.example.
+restore-check.conf
