@@ -9,6 +9,11 @@ import { createSpaHistoryFallback, registerSpaStaticServing } from './spa/static
 import { registerAdministratorRoutes } from './routes/administrators.js';
 import { registerChangeLogRoutes } from './routes/change-log.js';
 import { registerHealthRoute } from './routes/health.js';
+import {
+  createDatabaseHealthCheck,
+  registerHealthzRoute,
+  type DatabaseHealthCheck,
+} from './routes/healthz.js';
 import { registerCurrentMemberRoute } from './routes/me.js';
 import { registerMediaTypeRoutes } from './routes/media-types.js';
 import { registerPhotoRoutes } from './routes/photos.js';
@@ -84,6 +89,14 @@ export interface AppDependencies {
    * environment variable (src/index.ts).
    */
   spaDirectory?: string;
+  /**
+   * Database reachability probe for the /healthz liveness route (ticket
+   * #59). Optional: production omits it and the application builds the
+   * default `SELECT 1` probe from the injected database; the test harness
+   * substitutes a failing check to exercise the 503 contract without
+   * breaking the real database.
+   */
+  databaseHealthCheck?: DatabaseHealthCheck;
 }
 
 /**
@@ -140,6 +153,16 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
   app.decorate('outboxSender', outboxSender);
   void app.register(multipart, { limits: { fileSize: MAX_PHOTO_BYTES } });
   registerHealthRoute(app);
+  // The liveness endpoint (ticket #59) joins /health as a public route:
+  // the heartbeat monitor probes it anonymously. The database probe is a
+  // dependency so the test harness can substitute a failing one; the
+  // sender's activity marker comes from the worker built above.
+  registerHealthzRoute(app, {
+    databaseCheck:
+      dependencies.databaseHealthCheck ?? createDatabaseHealthCheck(dependencies.database),
+    sender: outboxSender,
+    clock: dependencies.clock,
+  });
   registerCurrentMemberRoute(app);
   registerMediaTypeRoutes(app, dependencies.database);
   registerProjectRoutes(app, dependencies.database);

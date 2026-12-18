@@ -109,6 +109,15 @@ export interface OutboxSender {
    *   send failures do NOT throw — the row stays pending and is logged.
    */
   runCycle(): Promise<OutboxCycleSummary>;
+  /**
+   * The instant of the sender's most recent activity (ticket #59): the
+   * marker is stamped from the injected clock when the sender is created
+   * and refreshed on every runCycle, so the production worker's per-tick
+   * loop keeps it fresh regardless of outbox content. The /healthz route
+   * reads it to decide whether the sender is alive; the marker is never
+   * null, and a sender whose loop died stops refreshing it.
+   */
+  getLastActivityAt(): Date;
 }
 
 /** Options for the production drain loop (issue #36). */
@@ -291,6 +300,15 @@ export function createOutboxSender(dependencies: OutboxSenderDependencies): Outb
   // across drain cycles, so the group limits hold across cycles too; a
   // restart starts with an empty history (see send-pacing.ts).
   const sendPacer = createSendPacer();
+
+  // Liveness marker for the /healthz contract (ticket #59): stamped at
+  // construction and refreshed on every drain cycle. Stamping at
+  // construction — instead of leaving "never ran yet" as null — makes a
+  // worker that never started report silence once the silence limit
+  // elapses after construction, which is exactly the failure /healthz
+  // must surface, while the brief startup window before the first cycle
+  // still reads alive.
+  let lastActivityAt = clock.now();
 
   /**
    * Persists the attempts counter after a FAILED send attempt (issue #37).
@@ -483,6 +501,13 @@ export function createOutboxSender(dependencies: OutboxSenderDependencies): Outb
 
   return {
     async runCycle(): Promise<OutboxCycleSummary> {
+      // Every executed cycle is the liveness signal (ticket #59): the
+      // production loop calls runCycle about every second regardless of
+      // outbox content, so refreshing the marker HERE — before the select
+      // — proves the loop is ticking even when a cycle then fails on a
+      // database problem (the /healthz database check covers that case).
+      lastActivityAt = clock.now();
+
       const pendingRows = selectPendingOutboxRows(database);
       let sentCount = 0;
       let failedCount = 0;
@@ -530,6 +555,9 @@ export function createOutboxSender(dependencies: OutboxSenderDependencies): Outb
       }
 
       return { examinedCount: pendingRows.length, sentCount, failedCount };
+    },
+    getLastActivityAt(): Date {
+      return lastActivityAt;
     },
   };
 }
