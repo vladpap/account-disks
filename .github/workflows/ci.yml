@@ -3,7 +3,7 @@
 # Three trigger paths share this file:
 #
 # - pull_request -> main: the verify job runs typecheck, lint, and tests
-#   (ticket #60). Branch protection on main requires `verify` as a
+#   (ticket #60). The ruleset protecting main requires `verify` as a
 #   status check, so the job id must stay `verify`.
 # - push -> main: verify, then build-and-push (image -> GHCR with the
 #   sha-<short-sha> + latest tags, then GHCR retention: keep the 5
@@ -122,12 +122,17 @@ jobs:
       # push plus the moving latest tag, both on one image build.
       # sha-<short-sha> is the rollback target; latest is the default
       # fallback in docker-compose.yml and a human-friendly pointer at
-      # the newest version.
+      # the newest version. This step is the ONE place the sha-<7>
+      # formula lives: the deploy job consumes the tag through the
+      # image_tag job output instead of recomputing it.
       - name: Compute the image tag
+        id: compute_image_tag
         run: |
           set -euo pipefail
           SHORT_SHA="${GITHUB_SHA:0:7}"
-          echo "IMAGE_TAG=sha-${SHORT_SHA}" >> "$GITHUB_ENV"
+          IMAGE_TAG="sha-${SHORT_SHA}"
+          echo "IMAGE_TAG=$IMAGE_TAG" >> "$GITHUB_ENV"
+          echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
 
       - name: Build and push the image
         uses: docker/build-push-action@v6
@@ -187,33 +192,49 @@ jobs:
         uses: actions/checkout@v7
 
       # Resolve IMAGE_TAG for this run: on push the tag of the commit
-      # just built (same formula as the build job); on workflow_dispatch
-      # the tag from the Run workflow form (rollback). The character-set
-      # check rejects anything that is not a valid GHCR tag — it also
-      # keeps the untrusted dispatch input away from the remote shell.
+      # just built — the sha-<7> formula is computed exactly ONCE, in
+      # build-and-push's "Compute the image tag" step, and arrives here
+      # through the image_tag job output; on workflow_dispatch the tag
+      # from the Run workflow form (rollback). The validation below is
+      # the mirror of the canonical image-tag rule in ops/deploy/
+      # deploy.sh — keep both in sync (docs/deployment.md, «Image tag
+      # rule»).
       - name: Resolve and validate the image tag
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_IMAGE_TAG: ${{ inputs.image_tag }}
-          COMMIT_SHA: ${{ github.sha }}
+          BUILT_IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
         run: |
           set -euo pipefail
+          # Canonical rule (mirror of ops/deploy/deploy.sh): the tag must
+          # start with an alphanumeric character, contain only the
+          # Docker-tag-safe charset [a-z0-9._-] (lowercase, as GHCR
+          # requires), and be at most MAX_IMAGE_TAG_LENGTH characters.
+          MAX_IMAGE_TAG_LENGTH=128
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             IMAGE_TAG="$INPUT_IMAGE_TAG"
           else
-            IMAGE_TAG="sha-${COMMIT_SHA:0:7}"
+            IMAGE_TAG="$BUILT_IMAGE_TAG"
           fi
-          if [ -z "$IMAGE_TAG" ] || [ "${#IMAGE_TAG}" -gt 128 ]; then
-            echo "Image tag is empty or longer than 128 characters: '$IMAGE_TAG'" >&2
+          if [ -z "$IMAGE_TAG" ]; then
+            echo "Image tag is empty." >&2
+            exit 1
+          fi
+          if [ "${#IMAGE_TAG}" -gt "$MAX_IMAGE_TAG_LENGTH" ]; then
+            echo "Image tag is longer than $MAX_IMAGE_TAG_LENGTH characters: '$IMAGE_TAG'" >&2
             exit 1
           fi
           case "$IMAGE_TAG" in
-            *[!a-zA-Z0-9._-]*)
-              echo "Image tag contains invalid characters: '$IMAGE_TAG'" >&2
+            [a-z0-9]*)
+              ;;
+            *)
+              echo "Image tag must start with a letter or digit: '$IMAGE_TAG'" >&2
               exit 1
               ;;
-            *[A-Z]*)
-              echo "Image tag must be lowercase (GHCR requirement): '$IMAGE_TAG'" >&2
+          esac
+          case "$IMAGE_TAG" in
+            *[!a-z0-9._-]*)
+              echo "Image tag contains invalid characters: '$IMAGE_TAG'" >&2
               exit 1
               ;;
           esac
