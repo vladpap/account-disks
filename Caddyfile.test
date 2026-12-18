@@ -1,0 +1,19 @@
+# Test contour reverse proxy (ticket #66, decision #15).
+#
+# TEST_APP_DOMAIN is substituted from the container environment: the
+# test deployment .env (/opt/account-disks-test/.env on the VPS)
+# supplies it, and docker-compose.test.yml fails fast at compose parse
+# time when it is missing. The DNS record for the test subdomain must
+# point at the VPS before the first start, or Caddy's automatic HTTPS
+# fails on Let's Encrypt.
+#
+# A bare-hostname site serves the test subdomain on 443 with an
+# automatic certificate and redirects HTTP (80) to HTTPS. The app
+# container is reachable only inside the test compose network.
+#
+# The same file works on a workstation: when TEST_APP_DOMAIN is
+# "localhost", Caddy's automatic HTTPS uses its internal CA instead of
+# Let's Encrypt (the local demo in docs/test-contour.md).
+{$TEST_APP_DOMAIN} {
+	reverse_proxy app:3000
+}
