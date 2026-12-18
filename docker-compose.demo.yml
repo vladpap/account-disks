@@ -1,0 +1,43 @@
+# Local demo override for the ticket #58 acceptance demo: runs the
+# production stack on a workstation with no domain and no real bot.
+# Keep the production docker-compose.yml clean; apply both files:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.demo.yml up --build -d
+#
+# Differences from production:
+# - the image is built locally and tagged account-disks-app:demo
+#   instead of pulled from GHCR;
+# - the app gets placeholder Telegram credentials. The bot is a sender
+#   only (long polling is never started, decision #5 of issue #18), so
+#   a fake token produces no Telegram traffic and must not be fatal —
+#   /health and the SPA keep working (verified in the demo);
+# - Caddy serves localhost with its internal CA instead of a real
+#   Let's Encrypt domain (Caddyfile.demo), on workstation-friendly
+#   ports 8080/8443 instead of 80/443;
+# - data stays in ./data at the repository root (gitignored) — the
+#   same bind-mount mechanism as production, so persistence across
+#   image rebuilds is proven with the real thing.
+#
+# The demo needs a .env in this directory (compose interpolation and
+# env_file): placeholder values are enough, see docs/deployment.md.
+
+services:
+  app:
+    # Local tag; the production file defaults to the GHCR image.
+    image: account-disks-app:demo
+    environment:
+      # Placeholder credentials — clearly fake, never a real token.
+      # The environment section overrides env_file values.
+      TELEGRAM_BOT_TOKEN: "0000000000:DEMO_PLACEHOLDER_NOT_A_REAL_TOKEN"
+      TELEGRAM_GROUP_CHAT_ID: "-1000000000000"
+
+  caddy:
+    # Replace the production mounts/ports instead of merging with
+    # them (!override): the demo Caddyfile and ports differ completely.
+    volumes: !override
+      - ./Caddyfile.demo:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    ports: !override
+      - "8080:8080"
+      - "8443:8443"

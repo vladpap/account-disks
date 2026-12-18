@@ -17,9 +17,11 @@ coverage/
 *.db-wal
 /data/
 
-# Environment files
+# Environment files. The .env.example template is the documented
+# contract (ticket #58) and must stay committed.
 .env
 .env.*
+!.env.example
 
 # OS and editor noise
 .DS_Store
