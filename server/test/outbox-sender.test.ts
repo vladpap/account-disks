@@ -355,7 +355,7 @@ describe('outbox sender (issue #36)', () => {
     const databasePath = path.join(temporaryDirectory, 'test.db');
     const photoStorageDirectory = path.join(temporaryDirectory, 'photo-storage');
     const silentLogger = createAppLogger({ level: 'silent' });
-    let outboxId = 0;
+    let outboxId: number;
 
     try {
       // Process 1: a pending row whose send fails stays pending.

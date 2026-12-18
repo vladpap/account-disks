@@ -74,9 +74,6 @@ const INTAKE_CAPTION = `Поступило · проект „${END_TO_END_PROJE
 /** Caption decision #5 fixes for the handover event of a «диск» receipt. */
 const HANDOVER_CAPTION = `Отдано · диск проект „${END_TO_END_PROJECT_NAME}“`;
 
-/** Caption decision #5 fixes for the own-media event of a «DVD» receipt. */
-const OWN_MEDIA_CAPTION = `Отданы свои носители · DVD проект „${END_TO_END_PROJECT_NAME}“`;
-
 /**
  * Creates an intake card for a new project through the HTTP API and returns
  * the stored card body.
