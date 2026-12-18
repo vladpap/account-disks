@@ -197,9 +197,11 @@ verifies within them, and they are referenced here so nobody
   same machine; a loss there loses the backups AND the verification.
   Accepted deliberately (ticket #14, closed): media-tracking data, low
   sensitivity, no encryption, no second copy.
-- **No encryption in transit or at rest.** Also agreed with the
-  sysadmin (ticket #14). The SFTP password and the ping URL are the
-  only secrets this job handles; both live in the 600-mode config.
+- **No additional encryption layer.** The SFTP transport is encrypted
+  by SSH by protocol; decision #14 (agreed with the sysadmin) means no
+  ADDITIONAL encryption/keys layer on top, and data at rest is
+  unencrypted. The SFTP password and the ping URL are the only secrets
+  this job handles; both live in the 600-mode config.
 - **Weekly cadence.** Up to seven days of data can be lost; the
   freshness check turns a missed backup into an alert, but a backup
   that ran and whose snapshot later corrupted stays undetected until

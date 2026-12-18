@@ -94,7 +94,7 @@ Secrets.
 
 | Trigger | Jobs | Purpose |
 |---|---|---|
-| pull_request → main | verify | PR gate (ticket #60); `verify` stays the required status check of branch protection on main |
+| pull_request → main | verify | PR gate (ticket #60); `verify` stays the required status check of the ruleset protecting main |
 | push → main | verify → build-and-push → deploy | automatic deploy of the new version (story 1) |
 | Run workflow, input `image_tag` | deploy | rollback to an existing tag (story 4) |
 
@@ -129,6 +129,23 @@ Secrets.
   acceptable at this scale — if pinning is ever wanted, store the
   fingerprint in a secret and check it instead of keyscan.
 
+### Image tag rule (canonical)
+
+One rule, defined once and mirrored identically in the two places that
+validate a tag — `ops/deploy/deploy.sh` (the `MAX_IMAGE_TAG_LENGTH`
+constant) and the deploy job of `.github/workflows/ci.yml`:
+
+> An image tag must start with an alphanumeric character (`a-z0-9`),
+> then contain only the Docker-tag-safe charset `[a-z0-9._-]`
+> (lowercase, as GHCR requires), and be at most 128 characters long.
+
+The tags the pipeline itself produces pass by construction:
+`sha-<first 7 hex chars of the commit sha>` (lowercase hex) and
+`latest`. The CI-side copy is defense-in-depth for the untrusted
+`workflow_dispatch` input; the deploy-side copy protects manual runs
+on the VPS. If the rule ever changes, change both copies and this
+section together.
+
 ### Migrations and the deploy order
 
 The server applies pending drizzle migrations itself at container
@@ -140,6 +157,13 @@ Migrations run forward only (decision #13); rolling a database back
 means restoring a backup (ticket #63), not re-running an old image
 against a newer schema. Image rollback is safe because migrations are
 additive-only by decision.
+
+The deviation from decision #13's literal pipeline («pull → drizzle-kit
+миграции → up -d») is ratified explicitly: migrations apply
+automatically at container startup BEFORE the new version serves
+traffic, forward-only; database rollback is via backup restore
+(decision #13). A failed migration crashes the container, and the
+deploy job detects it (log tail + non-zero exit).
 
 ### Rollback (story 4)
 
@@ -204,11 +228,23 @@ Notes:
   environment (shell environment overrides `.env` in compose
   interpolation), never by editing the file.
 
+### Verification status (honest, as of this commit)
+
+The workflow has NEVER run on GitHub: the repository has no pushes yet,
+so `verify` has never executed on any commit, and the deploy side
+additionally needs the VPS and the four secrets (deferred, above). The
+first real verification happens with the first PR/push — this
+checklist is what that first run must confirm. The ruleset protecting
+main already requires the `verify` check, so nothing can merge without
+it going green at least once.
+
 ### What the first real run must verify manually
 
 Everything below needs the VPS and the secrets; until then it is a
-manual checklist (the workflow logic and the deploy script itself are
-verified locally — see the ticket #61 report):
+manual checklist. The workflow logic and the deploy script itself have
+not been executed on GitHub (see «Verification status» above); the
+first push to main is the pipeline's first real run, and this section
+is its verification checklist:
 
 1. Create the four secrets above.
 2. Push to main: verify goes green, build-and-push publishes

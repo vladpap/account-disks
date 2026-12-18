@@ -143,9 +143,12 @@ always means a complete snapshot exists on the file server.
   Accepted deliberately in the agreed backup scheme (ticket #14,
   closed): the data is media-tracking records and photos — low
   sensitivity — and the firm agreed no encryption and no second copy.
-- **No encryption in transit or at rest.** Also agreed with the
-  sysadmin (ticket #14): «излишне» for this data class. The SFTP
-  account's password is the only secret in the scheme.
+- **No additional encryption layer.** The SFTP transport is encrypted
+  by SSH by protocol — traffic on the network is not plaintext. Decision
+  #14 («излишне» for this data class, agreed with the sysadmin) means
+  no ADDITIONAL encryption/keys layer on top of that, and data at rest
+  is unencrypted. The SFTP account's password is the only secret in the
+  scheme.
 - **Weekly cadence.** Up to seven days of data can be lost if the VPS
   dies right before a run. Accepted for the same low-churn reason.
 
@@ -250,6 +253,10 @@ Optional with defaults: `BACKUP_SFTP_PORT=22`,
 `BACKUP_APP_ENV_FILE=/opt/account-disks/.env`,
 `BACKUP_KNOWN_HOSTS_FILE`, `BACKUP_LOCK_FILE`, `BACKUP_CONFIG_FILE`.
 Precedence: exported environment > config file > built-in defaults.
+The config file is `source`d, not parsed: it is an operator-owned,
+600-mode local file and the job is one-shot — the heartbeat check
+(every-5-minutes cron) deliberately uses a whitelist parser instead;
+the divergence is explained in the script comment.
 
 ## Restore
 
