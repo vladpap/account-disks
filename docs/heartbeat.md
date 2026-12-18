@@ -103,7 +103,11 @@ Every value comes from an environment variable or from a config file:
 Environment variables win over the config file; the file wins over the
 script's built-in defaults. The config file is plain `KEY=value` lines
 (never sourced, only whitelisted keys are read); see
-`ops/heartbeat/heartbeat.conf.example` for the template.
+`ops/heartbeat/heartbeat.conf.example` for the template. This differs
+from backup.sh/restore-check.sh, which `source` their config files:
+this script runs unattended from cron every 5 minutes, so its config
+must never be able to execute code (the rationale is in the script
+comment).
 
 | Key | Default | Meaning |
 |-----|---------|---------|
@@ -167,8 +171,8 @@ steps that need a real account and a real mailbox are manual, once:
    `/opt/account-disks/ops/heartbeat/heartbeat.conf` (mode 600), next
    to `HEARTBEAT_HEALTHZ_URL=https://<APP_DOMAIN>/healthz`.
 4. **Install the cron line** above and run the script once by hand:
-   expect exit 0, `OK` lines in the output, and a received ping on the
-   healthchecks.io dashboard.
+   expect exit 0, `[heartbeat]` log lines in the output, and a received
+   ping on the healthchecks.io dashboard.
 5. **Prove the alert path** (closes the ticket's demo criterion
    «потеря пинга приводит к письму»): stop the app container
    (`docker compose stop app`) or remove the cron line, wait past the
@@ -188,9 +192,9 @@ Two independent signals, by design:
    `/var/log/account-disks-heartbeat.log`. A failed run looks like:
 
 ```
-2026-12-18T09:30:00+0300 OK container: container 'account-disks-app-1' is running and not restarting
-2026-12-18T09:30:00+0300 FAIL healthz: GET https://disks.example.com/healthz returned HTTP 503 (expected 200); body: {"status":"unavailable","checks":{"database":"ok","sender":"silent"}}
-2026-12-18T09:30:00+0300 FAIL result: check 'healthz' failed: NO heartbeat ping was sent; the external service will alert the admin after its grace period (local log: this file)
+2026-12-18T06:30:00Z [heartbeat] container: container 'account-disks-app-1' is running and not restarting
+2026-12-18T06:30:00Z [heartbeat] ERROR: healthz: GET https://disks.example.com/healthz returned HTTP 503 (expected 200); body: {"status":"unavailable","checks":{"database":"ok","sender":"silent"}}
+2026-12-18T06:30:00Z [heartbeat] ERROR: result: check 'healthz' failed: NO heartbeat ping was sent; the external service will alert the admin after its grace period (local log: this file)
 ```
 
 Exit codes: 0 healthy (ping sent), 1 a check or the ping failed, 2 a

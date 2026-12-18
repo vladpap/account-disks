@@ -82,19 +82,19 @@ HEARTBEAT_HTTP_TIMEOUT_SECONDS
 
 # --- Logging -------------------------------------------------------------
 
-# Print one timestamped log line to stdout. Cron redirects stdout to
-# the log file (docs/heartbeat.md); manual runs simply show it.
-#
-# @param level     "OK" or "FAIL" — the verdict of the line.
-# @param check_name the check the line belongs to (container, healthz,
-#                   disk, heartbeat, config, result).
-# @param message   the human-readable detail.
-log_line() {
-    local level="$1"
-    local check_name="$2"
-    local message="$3"
-    printf '%s %s %s: %s\n' \
-        "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$level" "$check_name" "$message"
+# Prints one timestamped log line to stdout (same format as the sibling
+# ops scripts: ops/backup/backup.sh, ops/restore-check/restore-check.sh).
+# Cron redirects stdout to the log file (docs/heartbeat.md); manual runs
+# simply show it. The check the line belongs to is the message prefix.
+# Arguments: the message.
+log() {
+  printf '%s [heartbeat] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*"
+}
+
+# Prints one timestamped error line to stderr, in the sibling scripts'
+# ERROR format. Arguments: the message.
+log_error() {
+  printf '%s [heartbeat] ERROR: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >&2
 }
 
 # --- Configuration -------------------------------------------------------
@@ -104,7 +104,7 @@ log_line() {
 # @param value the raw string (a config key or value).
 # @returns the trimmed string on stdout.
 trim_surrounding_spaces() {
-    printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+  printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
 }
 
 # Whether a config key is one this script reads (CONFIG_KEYS).
@@ -112,14 +112,14 @@ trim_surrounding_spaces() {
 # @param candidate_key the key parsed from the config file.
 # @returns 0 when the key is on the whitelist, 1 otherwise.
 is_config_key_allowed() {
-    local candidate_key="$1"
-    local allowed_key
-    for allowed_key in $CONFIG_KEYS; do
-        if [ "$allowed_key" = "$candidate_key" ]; then
-            return 0
-        fi
-    done
-    return 1
+  local candidate_key="$1"
+  local allowed_key
+  for allowed_key in $CONFIG_KEYS; do
+    if [ "$allowed_key" = "$candidate_key" ]; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 # Load KEY=value lines from the config file into shell variables.
@@ -129,26 +129,33 @@ is_config_key_allowed() {
 # "#" are comments, and keys the environment already provides are left
 # alone (environment variables win over the config file).
 #
+# Why a parser here while backup.sh/restore-check.sh source their config
+# files: this script runs unattended from cron every 5 minutes, so its
+# config file must never be able to execute code; the one-shot backup
+# jobs accept `source` because their config is operator-owned and the
+# scripts stay self-contained single files. The divergence is deliberate
+# (docs/heartbeat.md).
+#
 # @param config_file_path path to read; a missing file is not an error.
 load_config_file() {
-    local config_file_path="$1"
-    [ -f "$config_file_path" ] || return 0
-    local line key value
-    while IFS= read -r line || [ -n "$line" ]; do
-        case "$line" in
-            ''|'#'*) continue ;;
-        esac
-        case "$line" in
-            *=*) ;;
-            *) continue ;;
-        esac
-        key="$(trim_surrounding_spaces "${line%%=*}")"
-        value="$(trim_surrounding_spaces "${line#*=}")"
-        is_config_key_allowed "$key" || continue
-        # Environment variables win over the config file.
-        [ -z "${!key:-}" ] || continue
-        printf -v "$key" '%s' "$value"
-    done < "$config_file_path"
+  local config_file_path="$1"
+  [ -f "$config_file_path" ] || return 0
+  local line key value
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      ''|'#'*) continue ;;
+    esac
+    case "$line" in
+      *=*) ;;
+      *) continue ;;
+    esac
+    key="$(trim_surrounding_spaces "${line%%=*}")"
+    value="$(trim_surrounding_spaces "${line#*=}")"
+    is_config_key_allowed "$key" || continue
+    # Environment variables win over the config file.
+    [ -z "${!key:-}" ] || continue
+    printf -v "$key" '%s' "$value"
+  done < "$config_file_path"
 }
 
 # Whether a string is a positive integer (no sign, no decimal point).
@@ -156,11 +163,11 @@ load_config_file() {
 # @param candidate the string to test.
 # @returns 0 for 1, 2, 3, ...; 1 for anything else including 0.
 is_positive_integer() {
-    local candidate="$1"
-    case "$candidate" in
-        ''|*[!0-9]*) return 1 ;;
-    esac
-    [ "$candidate" -gt 0 ]
+  local candidate="$1"
+  case "$candidate" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "$candidate" -gt 0 ]
 }
 
 # Whether a string is an http:// or https:// URL.
@@ -168,10 +175,10 @@ is_positive_integer() {
 # @param candidate the string to test.
 # @returns 0 for http(s) URLs, 1 otherwise.
 is_http_url() {
-    case "$1" in
-        http://*|https://*) return 0 ;;
-        *) return 1 ;;
-    esac
+  case "$1" in
+    http://*|https://*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # Whether a command is available on this machine.
@@ -179,54 +186,54 @@ is_http_url() {
 # @param command_name the program to look up (docker, curl, ...).
 # @returns 0 when found, 1 otherwise.
 require_command() {
-    local command_name="$1"
-    if ! command -v "$command_name" >/dev/null 2>&1; then
-        log_line FAIL config "required command not found: $command_name"
-        return 1
-    fi
-    return 0
+  local command_name="$1"
+  if ! command -v "$command_name" >/dev/null 2>&1; then
+    log_error "config: required command not found: $command_name"
+    return 1
+  fi
+  return 0
 }
 
 # Validate the assembled configuration.
 #
 # @returns 0 when every required value is present and well formed,
-#          1 otherwise (the reason is logged as a config FAIL line).
+#          1 otherwise (the reason is logged as a config error line).
 validate_configuration() {
-    local missing_keys=""
-    if [ -z "${HEARTBEAT_PING_URL:-}" ]; then
-        missing_keys="$missing_keys HEARTBEAT_PING_URL"
-    fi
-    if [ -z "${HEARTBEAT_HEALTHZ_URL:-}" ]; then
-        missing_keys="$missing_keys HEARTBEAT_HEALTHZ_URL"
-    fi
-    if [ -n "$missing_keys" ]; then
-        log_line FAIL config "missing required value(s):$missing_keys (set them in the environment or in $HEARTBEAT_CONFIG_FILE; see ops/heartbeat/heartbeat.conf.example)"
-        return 1
-    fi
-    if ! is_http_url "$HEARTBEAT_HEALTHZ_URL"; then
-        log_line FAIL config "HEARTBEAT_HEALTHZ_URL must start with http:// or https:// (got: $HEARTBEAT_HEALTHZ_URL)"
-        return 1
-    fi
-    if ! is_http_url "$HEARTBEAT_PING_URL"; then
-        log_line FAIL config "HEARTBEAT_PING_URL must start with http:// or https:// (the value is not shown: it is a secret)"
-        return 1
-    fi
-    if ! is_positive_integer "$HEARTBEAT_DISK_USAGE_THRESHOLD_PERCENT" \
-        || [ "$HEARTBEAT_DISK_USAGE_THRESHOLD_PERCENT" -gt 100 ]; then
-        log_line FAIL config "HEARTBEAT_DISK_USAGE_THRESHOLD_PERCENT must be an integer from 1 to 100 (got: $HEARTBEAT_DISK_USAGE_THRESHOLD_PERCENT)"
-        return 1
-    fi
-    if ! is_positive_integer "$HEARTBEAT_HTTP_TIMEOUT_SECONDS"; then
-        log_line FAIL config "HEARTBEAT_HTTP_TIMEOUT_SECONDS must be a positive integer (got: $HEARTBEAT_HTTP_TIMEOUT_SECONDS)"
-        return 1
-    fi
-    if [ ! -d "$HEARTBEAT_DISK_PATH" ]; then
-        log_line FAIL config "HEARTBEAT_DISK_PATH is not a directory: $HEARTBEAT_DISK_PATH"
-        return 1
-    fi
-    require_command docker || return 1
-    require_command curl || return 1
-    return 0
+  local missing_keys=""
+  if [ -z "${HEARTBEAT_PING_URL:-}" ]; then
+    missing_keys="$missing_keys HEARTBEAT_PING_URL"
+  fi
+  if [ -z "${HEARTBEAT_HEALTHZ_URL:-}" ]; then
+    missing_keys="$missing_keys HEARTBEAT_HEALTHZ_URL"
+  fi
+  if [ -n "$missing_keys" ]; then
+    log_error "config: missing required value(s):$missing_keys (set them in the environment or in $HEARTBEAT_CONFIG_FILE; see ops/heartbeat/heartbeat.conf.example)"
+    return 1
+  fi
+  if ! is_http_url "$HEARTBEAT_HEALTHZ_URL"; then
+    log_error "config: HEARTBEAT_HEALTHZ_URL must start with http:// or https:// (got: $HEARTBEAT_HEALTHZ_URL)"
+    return 1
+  fi
+  if ! is_http_url "$HEARTBEAT_PING_URL"; then
+    log_error "config: HEARTBEAT_PING_URL must start with http:// or https:// (the value is not shown: it is a secret)"
+    return 1
+  fi
+  if ! is_positive_integer "$HEARTBEAT_DISK_USAGE_THRESHOLD_PERCENT" \
+    || [ "$HEARTBEAT_DISK_USAGE_THRESHOLD_PERCENT" -gt 100 ]; then
+    log_error "config: HEARTBEAT_DISK_USAGE_THRESHOLD_PERCENT must be an integer from 1 to 100 (got: $HEARTBEAT_DISK_USAGE_THRESHOLD_PERCENT)"
+    return 1
+  fi
+  if ! is_positive_integer "$HEARTBEAT_HTTP_TIMEOUT_SECONDS"; then
+    log_error "config: HEARTBEAT_HTTP_TIMEOUT_SECONDS must be a positive integer (got: $HEARTBEAT_HTTP_TIMEOUT_SECONDS)"
+    return 1
+  fi
+  if [ ! -d "$HEARTBEAT_DISK_PATH" ]; then
+    log_error "config: HEARTBEAT_DISK_PATH is not a directory: $HEARTBEAT_DISK_PATH"
+    return 1
+  fi
+  require_command docker || return 1
+  require_command curl || return 1
+  return 0
 }
 
 # --- The three health checks ---------------------------------------------
@@ -237,25 +244,25 @@ validate_configuration() {
 #
 # @returns 0 when the container is running and stable, 1 otherwise.
 check_container_is_running() {
-    local container_state running restarting
-    if ! container_state="$(docker inspect \
-        --format '{{.State.Running}} {{.State.Restarting}}' \
-        "$HEARTBEAT_CONTAINER_NAME" 2>/dev/null)"; then
-        log_line FAIL container "docker inspect failed: container '$HEARTBEAT_CONTAINER_NAME' not found (or docker is unavailable)"
-        return 1
-    fi
-    running="$(printf '%s' "$container_state" | awk '{print $1}')"
-    restarting="$(printf '%s' "$container_state" | awk '{print $2}')"
-    if [ "$running" = "true" ] && [ "$restarting" = "false" ]; then
-        log_line OK container "container '$HEARTBEAT_CONTAINER_NAME' is running and not restarting"
-        return 0
-    fi
-    if [ "$restarting" = "true" ]; then
-        log_line FAIL container "container '$HEARTBEAT_CONTAINER_NAME' is restarting (crash loop?)"
-    else
-        log_line FAIL container "container '$HEARTBEAT_CONTAINER_NAME' is not running (docker state: $container_state)"
-    fi
+  local container_state running restarting
+  if ! container_state="$(docker inspect \
+    --format '{{.State.Running}} {{.State.Restarting}}' \
+    "$HEARTBEAT_CONTAINER_NAME" 2>/dev/null)"; then
+    log_error "container: docker inspect failed: container '$HEARTBEAT_CONTAINER_NAME' not found (or docker is unavailable)"
     return 1
+  fi
+  running="$(printf '%s' "$container_state" | awk '{print $1}')"
+  restarting="$(printf '%s' "$container_state" | awk '{print $2}')"
+  if [ "$running" = "true" ] && [ "$restarting" = "false" ]; then
+    log "container: container '$HEARTBEAT_CONTAINER_NAME' is running and not restarting"
+    return 0
+  fi
+  if [ "$restarting" = "true" ]; then
+    log_error "container: container '$HEARTBEAT_CONTAINER_NAME' is restarting (crash loop?)"
+  else
+    log_error "container: container '$HEARTBEAT_CONTAINER_NAME' is not running (docker state: $container_state)"
+  fi
+  return 1
 }
 
 # Check 2: GET /healthz through Caddy answers HTTP 200.
@@ -267,27 +274,27 @@ check_container_is_running() {
 #
 # @returns 0 on HTTP 200, 1 otherwise.
 check_healthz_answers_ok() {
-    local body_file http_code curl_exit_code body_excerpt
-    body_file="$(mktemp "${TMPDIR:-/tmp}/heartbeat-healthz-body.XXXXXX")"
-    http_code="$(curl --silent \
-        --max-time "$HEARTBEAT_HTTP_TIMEOUT_SECONDS" \
-        --output "$body_file" \
-        --write-out '%{http_code}' \
-        "$HEARTBEAT_HEALTHZ_URL")"
-    curl_exit_code=$?
-    if [ "$curl_exit_code" -ne 0 ]; then
-        log_line FAIL healthz "request to $HEARTBEAT_HEALTHZ_URL failed (curl exit code $curl_exit_code: connection refused or timed out after ${HEARTBEAT_HTTP_TIMEOUT_SECONDS}s)"
-        rm -f "$body_file"
-        return 1
-    fi
-    body_excerpt="$(head -c "$MAX_CAPTURED_BODY_BYTES" "$body_file")"
+  local body_file http_code curl_exit_code body_excerpt
+  body_file="$(mktemp "${TMPDIR:-/tmp}/heartbeat-healthz-body.XXXXXX")"
+  http_code="$(curl --silent \
+    --max-time "$HEARTBEAT_HTTP_TIMEOUT_SECONDS" \
+    --output "$body_file" \
+    --write-out '%{http_code}' \
+    "$HEARTBEAT_HEALTHZ_URL")"
+  curl_exit_code=$?
+  if [ "$curl_exit_code" -ne 0 ]; then
+    log_error "healthz: request to $HEARTBEAT_HEALTHZ_URL failed (curl exit code $curl_exit_code: connection refused or timed out after ${HEARTBEAT_HTTP_TIMEOUT_SECONDS}s)"
     rm -f "$body_file"
-    if [ "$http_code" != "200" ]; then
-        log_line FAIL healthz "GET $HEARTBEAT_HEALTHZ_URL returned HTTP $http_code (expected 200); body: $body_excerpt"
-        return 1
-    fi
-    log_line OK healthz "GET $HEARTBEAT_HEALTHZ_URL returned HTTP 200; body: $body_excerpt"
-    return 0
+    return 1
+  fi
+  body_excerpt="$(head -c "$MAX_CAPTURED_BODY_BYTES" "$body_file")"
+  rm -f "$body_file"
+  if [ "$http_code" != "200" ]; then
+    log_error "healthz: GET $HEARTBEAT_HEALTHZ_URL returned HTTP $http_code (expected 200); body: $body_excerpt"
+    return 1
+  fi
+  log "healthz: GET $HEARTBEAT_HEALTHZ_URL returned HTTP 200; body: $body_excerpt"
+  return 0
 }
 
 # Check 3: the filesystem holding the data is below the disk usage
@@ -296,24 +303,24 @@ check_healthz_answers_ok() {
 #
 # @returns 0 when usage is strictly below the threshold, 1 otherwise.
 check_disk_usage_below_threshold() {
-    local disk_usage_percent
-    if ! disk_usage_percent="$(df -P "$HEARTBEAT_DISK_PATH" \
-        | awk 'NR==2 {gsub(/%/, "", $5); print $5}')"; then
-        log_line FAIL disk "df failed for path '$HEARTBEAT_DISK_PATH'"
-        return 1
-    fi
-    case "$disk_usage_percent" in
-        ''|*[!0-9]*)
-            log_line FAIL disk "could not parse the df usage for '$HEARTBEAT_DISK_PATH' (got: '$disk_usage_percent')"
-            return 1
-            ;;
-    esac
-    if [ "$disk_usage_percent" -ge "$HEARTBEAT_DISK_USAGE_THRESHOLD_PERCENT" ]; then
-        log_line FAIL disk "usage of '$HEARTBEAT_DISK_PATH' is ${disk_usage_percent}%, at or above the ${HEARTBEAT_DISK_USAGE_THRESHOLD_PERCENT}% threshold (story 14: a full disk is a failure signal)"
-        return 1
-    fi
-    log_line OK disk "usage of '$HEARTBEAT_DISK_PATH' is ${disk_usage_percent}%, below the ${HEARTBEAT_DISK_USAGE_THRESHOLD_PERCENT}% threshold"
-    return 0
+  local disk_usage_percent
+  if ! disk_usage_percent="$(df -P "$HEARTBEAT_DISK_PATH" \
+    | awk 'NR==2 {gsub(/%/, "", $5); print $5}')"; then
+    log_error "disk: df failed for path '$HEARTBEAT_DISK_PATH'"
+    return 1
+  fi
+  case "$disk_usage_percent" in
+    ''|*[!0-9]*)
+      log_error "disk: could not parse the df usage for '$HEARTBEAT_DISK_PATH' (got: '$disk_usage_percent')"
+      return 1
+      ;;
+  esac
+  if [ "$disk_usage_percent" -ge "$HEARTBEAT_DISK_USAGE_THRESHOLD_PERCENT" ]; then
+    log_error "disk: usage of '$HEARTBEAT_DISK_PATH' is ${disk_usage_percent}%, at or above the ${HEARTBEAT_DISK_USAGE_THRESHOLD_PERCENT}% threshold (story 14: a full disk is a failure signal)"
+    return 1
+  fi
+  log "disk: usage of '$HEARTBEAT_DISK_PATH' is ${disk_usage_percent}%, below the ${HEARTBEAT_DISK_USAGE_THRESHOLD_PERCENT}% threshold"
+  return 0
 }
 
 # The dead-man's ping: sent ONLY when every check passed. The external
@@ -323,27 +330,27 @@ check_disk_usage_below_threshold() {
 #
 # @returns 0 when the service accepted the ping (HTTP 2xx), 1 otherwise.
 send_heartbeat_ping() {
-    local http_code curl_exit_code
-    http_code="$(curl --silent \
-        --max-time "$HEARTBEAT_HTTP_TIMEOUT_SECONDS" \
-        --output /dev/null \
-        --write-out '%{http_code}' \
-        "$HEARTBEAT_PING_URL")"
-    curl_exit_code=$?
-    if [ "$curl_exit_code" -ne 0 ]; then
-        log_line FAIL heartbeat "the ping request to the heartbeat service failed (curl exit code $curl_exit_code: connection refused or timed out after ${HEARTBEAT_HTTP_TIMEOUT_SECONDS}s); the service will alert after its grace period"
-        return 1
-    fi
-    case "$http_code" in
-        2??)
-            log_line OK heartbeat "the external heartbeat service accepted the ping (HTTP $http_code)"
-            return 0
-            ;;
-        *)
-            log_line FAIL heartbeat "the heartbeat service answered HTTP $http_code instead of 2xx; the ping may not have been recorded and the service will alert after its grace period"
-            return 1
-            ;;
-    esac
+  local http_code curl_exit_code
+  http_code="$(curl --silent \
+    --max-time "$HEARTBEAT_HTTP_TIMEOUT_SECONDS" \
+    --output /dev/null \
+    --write-out '%{http_code}' \
+    "$HEARTBEAT_PING_URL")"
+  curl_exit_code=$?
+  if [ "$curl_exit_code" -ne 0 ]; then
+    log_error "heartbeat: the ping request to the heartbeat service failed (curl exit code $curl_exit_code: connection refused or timed out after ${HEARTBEAT_HTTP_TIMEOUT_SECONDS}s); the service will alert after its grace period"
+    return 1
+  fi
+  case "$http_code" in
+    2??)
+      log "heartbeat: the external heartbeat service accepted the ping (HTTP $http_code)"
+      return 0
+      ;;
+    *)
+      log_error "heartbeat: the heartbeat service answered HTTP $http_code instead of 2xx; the ping may not have been recorded and the service will alert after its grace period"
+      return 1
+      ;;
+  esac
 }
 
 # --- Main ----------------------------------------------------------------
@@ -353,8 +360,8 @@ send_heartbeat_ping() {
 #
 # @param failed_check the name of the check that failed.
 report_failed_check() {
-    local failed_check="$1"
-    log_line FAIL result "check '$failed_check' failed: NO heartbeat ping was sent; the external service will alert the admin after its grace period (local log: this file)"
+  local failed_check="$1"
+  log_error "result: check '$failed_check' failed: NO heartbeat ping was sent; the external service will alert the admin after its grace period (local log: this file)"
 }
 
 # Run the three checks in order and ping only when all pass.
@@ -363,33 +370,33 @@ report_failed_check() {
 #          EXIT_CODE_CHECK_FAILED when a check or the ping failed,
 #          EXIT_CODE_CONFIG_ERROR when the configuration is unusable.
 main() {
-    if ! validate_configuration; then
-        return "$EXIT_CODE_CONFIG_ERROR"
-    fi
+  if ! validate_configuration; then
+    return "$EXIT_CODE_CONFIG_ERROR"
+  fi
 
-    if ! check_container_is_running; then
-        report_failed_check container
-        return "$EXIT_CODE_CHECK_FAILED"
-    fi
+  if ! check_container_is_running; then
+    report_failed_check container
+    return "$EXIT_CODE_CHECK_FAILED"
+  fi
 
-    if ! check_healthz_answers_ok; then
-        report_failed_check healthz
-        return "$EXIT_CODE_CHECK_FAILED"
-    fi
+  if ! check_healthz_answers_ok; then
+    report_failed_check healthz
+    return "$EXIT_CODE_CHECK_FAILED"
+  fi
 
-    if ! check_disk_usage_below_threshold; then
-        report_failed_check disk
-        return "$EXIT_CODE_CHECK_FAILED"
-    fi
+  if ! check_disk_usage_below_threshold; then
+    report_failed_check disk
+    return "$EXIT_CODE_CHECK_FAILED"
+  fi
 
-    # Every check passed: this is the only path that pings.
-    if ! send_heartbeat_ping; then
-        report_failed_check "heartbeat ping"
-        return "$EXIT_CODE_CHECK_FAILED"
-    fi
+  # Every check passed: this is the only path that pings.
+  if ! send_heartbeat_ping; then
+    report_failed_check "heartbeat ping"
+    return "$EXIT_CODE_CHECK_FAILED"
+  fi
 
-    log_line OK result "healthy: container running, /healthz answered 200, disk below ${HEARTBEAT_DISK_USAGE_THRESHOLD_PERCENT}%, heartbeat ping sent"
-    return "$EXIT_CODE_HEALTHY"
+  log "result: healthy: container running, /healthz answered 200, disk below ${HEARTBEAT_DISK_USAGE_THRESHOLD_PERCENT}%, heartbeat ping sent"
+  return "$EXIT_CODE_HEALTHY"
 }
 
 HEARTBEAT_CONFIG_FILE="${HEARTBEAT_CONFIG_FILE:-$SCRIPT_DIRECTORY/heartbeat.conf}"

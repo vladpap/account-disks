@@ -26,13 +26,8 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
+    // Rules shared by every TypeScript file in the workspace.
     files: ['**/*.{ts,tsx,mts,cts}'],
-    languageOptions: {
-      globals: {
-        ...globals.node,
-        ...globals.browser,
-      },
-    },
     rules: {
       // Unused function arguments are allowed with a leading underscore;
       // this matches the codebase convention (e.g. _unused test fixtures).
@@ -44,6 +39,23 @@ export default tseslint.config(
           caughtErrorsIgnorePattern: '^_',
         },
       ],
+    },
+  },
+  {
+    // Globals per workspace, so an environment mistake (a browser global
+    // in server code or a Node global in web code) cannot hide behind the
+    // merged globals of a single catch-all block. The workspace layout
+    // fixes the environment: server/ runs in Node, web/ in the browser;
+    // the *.config.ts files in both use imports only, no bare globals.
+    files: ['server/**/*.{ts,tsx,mts,cts}'],
+    languageOptions: {
+      globals: globals.node,
+    },
+  },
+  {
+    files: ['web/**/*.{ts,tsx,mts,cts}'],
+    languageOptions: {
+      globals: globals.browser,
     },
   },
 );

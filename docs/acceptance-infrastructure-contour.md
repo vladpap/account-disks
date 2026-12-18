@@ -92,8 +92,9 @@ posts what it never queued.
 - A healthchecks.io account (free Hobbyist plan suffices — up to 20
   checks; docs/heartbeat.md, «Service choice»).
 - GitHub repository access: rights to set Actions secrets and to
-  configure branch protection on main (docs/deployment.md, «CD secrets
-  contract»).
+  manage the ruleset protecting main (docs/deployment.md, «CD secrets
+  contract»; D8 — the protection is a GitHub ruleset, already
+  configured: PR-required + `verify` check + no force-push/deletion).
 - Network note: the human steps that touch the Telegram API (the
   test-contour wizard queries it for the group id) need the Telegram
   API reachable — on a workstation without it, the API black-holes the
@@ -133,7 +134,11 @@ is automated into CI on purpose (decision #13).
       12 attempts × 5 s), and writes the marker
       `/opt/account-disks/DEPLOYED_IMAGE_TAG`. Verify on the VPS:
       `cat /opt/account-disks/DEPLOYED_IMAGE_TAG` → the new tag;
-      `curl -i https://<APP_DOMAIN>/healthz` → 200.
+      `curl -i https://<APP_DOMAIN>/healthz` → 200. Honest note (owner
+      decision, no push yet): the workflow has never run on GitHub —
+      the repo has no pushes yet; D2 itself is the first real
+      verification, and the ruleset protecting main already requires
+      the `verify` check (docs/deployment.md, «Verification status»).
 - [ ] **D3. Migrations and seeds applied at startup, forward only
       (story 5; decision #13).** Steps: after D2, inspect the startup
       logs (`docker compose logs app` — the server applies pending
@@ -190,15 +195,20 @@ is automated into CI on purpose (decision #13).
       `IMAGE_TAG` reaches the stack through the deploy command's
       environment, never by editing the file.
 - [ ] **D8. main is protected: merge only through a green PR (stories
-      2–3; decision #13).** Steps: (a) configure branch protection on
-      main once in GitHub settings (Settings → Branches): require a
-      pull request before merge and require the `verify` status check
-      (ticket #60; the job id `verify` is the required check —
-      .github/workflows/ci.yml header, docs/deployment.md pipeline
-      table); (b) open a test PR that fails the checks (e.g. a type
-      error) and try to merge; (c) open a clean PR and merge it.
-      Expected: (b) the merge is BLOCKED while `verify` is red — a
-      direct push to main is rejected; (c) the merge runs verify →
+      2–3; decision #13).** Steps: (a) the protection is already
+      configured as a GitHub RULESET on main (not classic branch
+      protection): a pull request is required before merging (0
+      approving reviews — a solo owner cannot approve their own PR;
+      the spec asks for PR + green checks, not reviews), the `verify`
+      status check is required (ticket #60; the job id `verify` is the
+      required check — .github/workflows/ci.yml header,
+      docs/deployment.md pipeline table), force pushes and branch
+      deletion are blocked, and enforcement applies to everyone
+      including admins. Verify in GitHub Settings → Rules → Rulesets;
+      (b) open a test PR that fails the checks (e.g. a type error) and
+      try to merge; (c) open a clean PR and merge it. Expected: (b) the
+      merge is BLOCKED while `verify` is red — a direct push to main is
+      rejected (even for the admin); (c) the merge runs verify →
       build-and-push → deploy. This protection rule is the one-time
       manual GitHub configuration behind story 3; the workflow side is
       delivered by ticket #60.
@@ -267,9 +277,9 @@ is automated into CI on purpose (decision #13).
       checklist step 1: Simple schedule, Period 5 minutes, Grace time
       10 minutes); run
       `/opt/account-disks/ops/heartbeat/heartbeat-check.sh` by hand.
-      Expected: exit 0, `OK` lines for container / healthz / disk, and
-      a received ping on the healthchecks.io dashboard
-      (docs/heartbeat.md).
+      Expected: exit 0, `[heartbeat]` log lines for container /
+      healthz / disk, and a received ping on the healthchecks.io
+      dashboard (docs/heartbeat.md).
 - [ ] **M4. The disk threshold is a failure signal (story 14; decision
       #16).** Steps: honest fire test per docs/heartbeat.md «Local
       demo» step 5: run the script with
@@ -283,7 +293,8 @@ is automated into CI on purpose (decision #13).
       setup checklist» step 5: `docker compose stop app` in
       `/opt/account-disks`, wait past the grace period (roughly 10–15
       minutes), then `docker compose start app`. Expected: the cron run
-      logs `FAIL container: ...` and sends NO ping; the external service
+      logs an `[heartbeat] ERROR: container: ...` line and sends NO
+      ping; the external service
       emails the admin's TECHNICAL mailbox after its grace; after the
       restart the pings resume. This step needs the real service and
       the real mailbox — it cannot be faked locally, and no email is
