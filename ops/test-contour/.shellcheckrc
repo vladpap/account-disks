@@ -1,0 +1,12 @@
+# Shellcheck config for the test-contour wizard (ticket #66).
+#
+# SC1087: false positive inside the verbatim /wizard skill template
+# library (ask() builds a prompt with "$e[Enter keeps current]", where
+# $e is a two-character control string and the bracket is literal text,
+# not an array index). The library above the STAGES marker must stay
+# identical to the template, so suppress instead of editing.
+#
+# SC2329: set_secret/set_var are template library helpers this wizard
+# does not invoke (the test contour has no GitHub secrets); shellcheck
+# flags them as never invoked.
+disable=SC1087,SC2329

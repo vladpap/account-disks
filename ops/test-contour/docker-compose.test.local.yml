@@ -1,0 +1,39 @@
+# Local demo override for the test contour (ticket #66): runs the test
+# stack on a workstation with no domain and no real bot, in a scratch
+# project directory OUTSIDE the repository, so the demo can never read
+# the repository .env (which may hold real credentials) or touch the
+# repository data directory. Apply it together with the base file from
+# a repository checkout:
+#
+#   mkdir -p /tmp/account-disks-test-demo
+#   cp Caddyfile.test /tmp/account-disks-test-demo/
+#   printf 'TELEGRAM_BOT_TOKEN=0000000000:TEST_PLACEHOLDER_NOT_A_REAL_TOKEN\nTELEGRAM_GROUP_CHAT_ID=-1000000000001\nTEST_APP_DOMAIN=localhost\nADMIN_TELEGRAM_ID=1\nTEST_CADDY_HTTP_PORT=9080\nTEST_CADDY_HTTPS_PORT=9443\n' > /tmp/account-disks-test-demo/.env
+#   docker compose -p account-disks-test \
+#     --project-directory /tmp/account-disks-test-demo \
+#     -f "$PWD/docker-compose.test.yml" \
+#     -f "$PWD/ops/test-contour/docker-compose.test.local.yml" \
+#     --env-file /tmp/account-disks-test-demo/.env \
+#     up -d
+#
+# The scratch directory plays the role of /opt/account-disks-test on
+# the VPS: compose resolves ./data-test, the env_file .env, and the
+# Caddyfile mount against --project-directory, so the demo data, env,
+# and Caddyfile stay in /tmp (copy Caddyfile.test there first, exactly
+# as the VPS deployment directory holds its own copy). The full
+# walkthrough, including the isolation proof, is docs/test-contour.md.
+#
+# Differences from the VPS test contour:
+# - the app runs the locally built demo image (account-disks-app:test)
+#   instead of the GHCR image — build it once with
+#   `docker build -t account-disks-app:test .`;
+# - the ports come from the scratch .env (9080/9443 via
+#   TEST_CADDY_HTTP_PORT/TEST_CADDY_HTTPS_PORT), so the demo never
+#   competes with a production stack or the production demo on 80/443;
+# - Caddy serves localhost with its internal CA (TEST_APP_DOMAIN is
+#   "localhost"), so no DNS and no Let's Encrypt are involved.
+
+services:
+  app:
+    # Local tag instead of the GHCR image; the demo builds the same
+    # Dockerfile once (docs/test-contour.md, "Local demo").
+    image: account-disks-app:test

@@ -1,0 +1,106 @@
+# Test contour stack (ticket #66, decision #15): a second, isolated
+# deployment of the same application on the same VPS, where the manual
+# acceptance of the product runs without touching the production
+# contour. This file is deliberately SELF-CONTAINED — it never includes
+# or merges with the production docker-compose.yml — so the test stack
+# can only ever reference its own directory.
+#
+# Run it as its own compose project from the test deployment directory
+# (/opt/account-disks-test on the VPS):
+#
+#   docker compose -f docker-compose.test.yml -p account-disks-test up -d
+#
+# Isolation from production (the core acceptance criterion):
+# - its own .env (env_file below): the second bot token, the test group
+#   chat id, and the test domain — never the production .env;
+# - its own data directory ./data-test (resolves to
+#   /opt/account-disks-test/data-test on the VPS, never ./data);
+# - its own Caddy instance and its own certificate store (the
+#   caddy_test_data/caddy_test_config named volumes);
+# - its own compose project (account-disks-test), so `docker compose
+#   -p account-disks ps` and every other production command never see
+#   it, and vice versa.
+#
+# Compose reads .env from this directory twice: for ${...}
+# interpolation below, and (via env_file) for the app container. The
+# TEST_APP_DOMAIN guard below fails the whole command at parse time
+# when the test .env omits it, so no service ever starts half-configured.
+# Layout, env contract, and the manual-steps wizard: docs/test-contour.md.
+
+services:
+  app:
+    # Same image as production: the CD pipeline (ticket #61) publishes
+    # tagged images to GHCR; the test contour runs the same build,
+    # pinned by IMAGE_TAG in the test .env when a specific version is
+    # wanted. In a plain checkout `docker compose up --build` builds
+    # the same Dockerfile locally.
+    image: ghcr.io/vladpap/account-disks/app:${IMAGE_TAG:-latest}
+    build:
+      context: .
+    env_file:
+      - .env
+    environment:
+      # Explicit absolute paths on purpose, exactly as in production:
+      # the application defaults are working-directory-relative and the
+      # container workdir is /app, not the data mount.
+      PORT: "3000"
+      DATABASE_PATH: /data/disks.db
+      PHOTO_STORAGE_DIR: /data/photos
+      SPA_DIR: /app/web/dist
+    volumes:
+      # The test data bind mount, separate from the production ./data:
+      # the SQLite file (plus -wal/-shm companions), the photos/ tree,
+      # and the backup marker all live here and survive image
+      # rebuilds. The directory must be owned by uid 1000
+      # (docs/test-contour.md).
+      - ./data-test:/data
+    restart: unless-stopped
+    logging:
+      # Same rotation as production (decision #16: max-size 10 MB,
+      # max-file 5). Read them with `docker compose logs`.
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      # The Caddyfile.test substitutes {$TEST_APP_DOMAIN} from this
+      # environment. Fail fast at compose parse time when the test .env
+      # omits it — the whole `up` aborts before any service starts,
+      # which also guarantees the app never runs without the test
+      # domain contract.
+      TEST_APP_DOMAIN: ${TEST_APP_DOMAIN:?TEST_APP_DOMAIN must be set in the test .env (the test subdomain Caddy serves)}
+    volumes:
+      - ./Caddyfile.test:/etc/caddy/Caddyfile:ro
+      # Caddy's own certificate and config state for the TEST contour.
+      # Named volumes are namespaced by compose project, and the
+      # distinct names make the separation explicit: the test contour
+      # never shares certificate state with production.
+      - caddy_test_data:/data
+      - caddy_test_config:/config
+    ports:
+      # 80: Let's Encrypt HTTP-01 challenges and the redirect to HTTPS.
+      # 443: the test site. Let's Encrypt issuance requires the standard
+      # ports, so on the VPS keep the defaults (the production contour
+      # is empty and silent until acceptance passes — decision #15 — so
+      # its Caddy does not compete for 80/443 during acceptance).
+      # The ports are overridable for workstation demos, where Caddy
+      # serves localhost with its internal CA (docs/test-contour.md):
+      # TEST_CADDY_HTTP_PORT=9080, TEST_CADDY_HTTPS_PORT=9443.
+      - "${TEST_CADDY_HTTP_PORT:-80}:80"
+      - "${TEST_CADDY_HTTPS_PORT:-443}:443"
+    restart: unless-stopped
+    depends_on:
+      - app
+    logging:
+      # Same rotation as the app: access logs must not fill the disk.
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  caddy_test_data:
+  caddy_test_config:
