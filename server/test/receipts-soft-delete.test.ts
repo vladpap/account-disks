@@ -246,7 +246,10 @@ describe('restore (POST /api/receipts/:id/restore)', () => {
       harness.setMember(TEST_MEMBER);
       const restoredRead = await harness.app.inject({ method: 'GET', url: `/api/receipts/${card.id}` });
       expect(restoredRead.statusCode).toBe(200);
-      expect(restoredRead.json()).toEqual(card);
+      // The card fields are the created card's; the detail read carries
+      // the issue #50 extension (deletedAt + author names) on top, so
+      // the comparison pins the card body, not the extension.
+      expect(restoredRead.json()).toMatchObject(card);
       const restoredList = await harness.app.inject({ method: 'GET', url: '/api/receipts' });
       const restoredItem = (restoredList.json() as ReceiptListResponse).receipts.find(
         (item) => item.id === card.id,

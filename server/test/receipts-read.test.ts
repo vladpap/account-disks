@@ -1,18 +1,52 @@
 import { describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import type { ReceiptCard } from '../src/domain/receipts.js';
-import { receipts } from '../src/db/schema.js';
+import { receipts, users } from '../src/db/schema.js';
 import {
   FIXTURE_TIMESTAMP,
   buildIntakeForm,
+  buildOwnMediaForm,
+  recordIntakeCard,
   seededDiskTypeId,
+  seedFixtureUser,
+  seedProject,
 } from './support/fixtures.js';
 import { ADMINISTRATOR_MEMBER, TEST_MEMBER, withHarness } from './support/harness.js';
+
+/**
+ * The extended detail answer of GET /api/receipts/:id (issue #50): the
+ * public card plus the soft-delete stamp and the two author display
+ * names the admin card screen renders. Pinned here as the contract the
+ * test expects — an independent definition, not an import of the domain
+ * interface — so a rename of the domain type cannot quietly pass the
+ * contract.
+ */
+interface ReceiptCardDetailBody extends ReceiptCard {
+  /** Soft-delete stamp (UTC ISO 8601); null while the card is in the registry. */
+  deletedAt: string | null;
+  /**
+   * Display name of the intake author in the users-directory format
+   * (`firstName (@username)` when the user has a username, plain
+   * `firstName` otherwise); null only for «свои носители» cards, which
+   * are born handed over with no intake author.
+   */
+  intakeAuthorName: string | null;
+  /** Display name of the handover author; null while the card is «в наличии». */
+  handoverAuthorName: string | null;
+}
 
 /**
  * Card read (issue #24): GET /api/receipts/:id answers with the card after
  * a successful intake. Visibility follows decision #3: softly deleted cards
  * are invisible to participants and visible to administrators.
+ *
+ * Issue #50 extends the detail answer additively: the soft-delete stamp
+ * (the «удалён» marker source of the admin card screen) and the display
+ * names of the intake and handover authors (the card's «дата и автор
+ * поступления / отдачи» fields). The card fields themselves stay exactly
+ * the create answer's; participants keep seeing deletedAt null because a
+ * deleted card stays invisible to them (404), and the role enforcement is
+ * unchanged.
  */
 describe('receipt read (GET /api/receipts/:id)', () => {
   it('returns the card recorded by a successful intake', async () => {
@@ -36,7 +70,17 @@ describe('receipt read (GET /api/receipts/:id)', () => {
       });
 
       expect(readResponse.statusCode).toBe(200);
-      expect(readResponse.json()).toEqual(created);
+      const detail = readResponse.json() as ReceiptCardDetailBody;
+      // The card fields are exactly the create answer's ...
+      expect(detail).toMatchObject(created);
+      // ... plus the issue #50 extension for a live card read by its
+      // author (a participant): no delete stamp, no handover yet.
+      expect(detail.deletedAt).toBeNull();
+      expect(detail.handoverAuthorName).toBeNull();
+      // The harness seeds the member's users row without a username, so
+      // the display name is the plain firstName (the formatAuthorName
+      // branch without a username).
+      expect(detail.intakeAuthorName).toBe('Test Member');
     });
   });
 
@@ -137,7 +181,81 @@ describe('receipt read (GET /api/receipts/:id)', () => {
       });
 
       expect(response.statusCode).toBe(200);
-      expect((response.json() as ReceiptCard).id).toBe(cardId);
+      const detail = response.json() as ReceiptCardDetailBody;
+      expect(detail.id).toBe(cardId);
+      // Issue #50: the detail answer carries the soft-delete stamp, the
+      // source of the «удалён» marker on the admin card screen.
+      expect(detail.deletedAt).toBe(FIXTURE_TIMESTAMP);
     }, { member: ADMINISTRATOR_MEMBER });
+  });
+
+  it('resolves the intake and handover author display names on the detail', async () => {
+    await withHarness(async (harness) => {
+      // Give the administrator a Telegram username so the detail exercises
+      // the `firstName (@username)` branch of the display-name format;
+      // TEST_MEMBER keeps the plain-firstName branch (harness seed).
+      harness.database
+        .update(users)
+        .set({ firstName: 'Нина', username: 'nina' })
+        .where(eq(users.telegramUserId, ADMINISTRATOR_MEMBER.telegramUserId))
+        .run();
+
+      // The intake is recorded by the participant: the intake author.
+      const card = await recordIntakeCard(harness, { projectName: 'Альфа' });
+
+      // The handover is recorded by the administrator: the handover author.
+      harness.setMember(ADMINISTRATOR_MEMBER);
+      const handoverResponse = await harness.app.inject({
+        method: 'POST',
+        url: `/api/receipts/${card.id}/handover`,
+        payload: { handoverNote: 'забрали со съёмки' },
+      });
+      expect(handoverResponse.statusCode).toBe(200);
+
+      const readResponse = await harness.app.inject({
+        method: 'GET',
+        url: `/api/receipts/${card.id}`,
+      });
+
+      expect(readResponse.statusCode).toBe(200);
+      const detail = readResponse.json() as ReceiptCardDetailBody;
+      expect(detail.intakeAuthorName).toBe('Test Member');
+      expect(detail.handoverAuthorName).toBe('Нина (@nina)');
+      expect(detail.deletedAt).toBeNull();
+    }, { switchableMembers: [ADMINISTRATOR_MEMBER] });
+  });
+
+  it('answers the own-media card with no intake author and the handover author', async () => {
+    await withHarness(async (harness) => {
+      // seedProject attributes the project to the fixture user, so the
+      // fixture users row must exist first.
+      seedFixtureUser(harness.database);
+      const projectId = seedProject(harness.database, 'Свои носители');
+      const form = buildOwnMediaForm({
+        projectId,
+        mediaTypeId: seededDiskTypeId(harness.database),
+        quantity: 2,
+      });
+      const createResponse = await harness.app.inject({
+        method: 'POST',
+        url: '/api/receipts/own-media',
+        payload: form,
+      });
+      expect(createResponse.statusCode).toBe(201);
+      const cardId = (createResponse.json() as ReceiptCard).id;
+
+      const readResponse = await harness.app.inject({
+        method: 'GET',
+        url: `/api/receipts/${cardId}`,
+      });
+
+      expect(readResponse.statusCode).toBe(200);
+      const detail = readResponse.json() as ReceiptCardDetailBody;
+      // «Свои носители» are born handed over: no intake author, the
+      // submitting member is the handover author.
+      expect(detail.intakeAuthorName).toBeNull();
+      expect(detail.handoverAuthorName).toBe('Test Member');
+      expect(detail.deletedAt).toBeNull();
+    });
   });
 });

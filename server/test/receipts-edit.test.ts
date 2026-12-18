@@ -120,10 +120,12 @@ describe('receipt correction (PATCH /api/receipts/:id)', () => {
       expect(storedRows[0]!.intakeDate).toBe('2026-01-15');
       expect(storedRows[0]!.handoverNote).toBe('частичная отдача');
 
-      // The card read answers with the same body.
+      // The card read answers with the same body. The detail read carries
+      // the issue #50 extension (deletedAt + author names) on top of the
+      // card fields, so the comparison pins the card body.
       const readResponse = await harness.app.inject({ method: 'GET', url: `/api/receipts/${rows.receiptId}` });
       expect(readResponse.statusCode).toBe(200);
-      expect(readResponse.json()).toEqual(correctedCard);
+      expect(readResponse.json()).toMatchObject(correctedCard);
 
       // The change journal shows exactly one «edited» row per changed field
       // — «было → стало», the administrator as author, and the edit time.
@@ -145,6 +147,7 @@ describe('receipt correction (PATCH /api/receipts/:id)', () => {
         expect(editsByField.get(field)).toMatchObject({
           receiptId: rows.receiptId,
           authorId: ADMINISTRATOR_MEMBER.telegramUserId,
+          authorName: 'Test Member',
           action: 'edited',
           field,
           oldValue: expectedOldValue,
@@ -213,6 +216,7 @@ describe('receipt correction (PATCH /api/receipts/:id)', () => {
           receiptId: rows.receiptId,
           timestamp: expect.any(String),
           authorId: ADMINISTRATOR_MEMBER.telegramUserId,
+          authorName: 'Test Member',
           action: 'edited',
           field: 'quantity',
           oldValue: '3',
@@ -261,6 +265,7 @@ describe('receipt correction (PATCH /api/receipts/:id)', () => {
           receiptId: rows.receiptId,
           timestamp: expect.any(String),
           authorId: ADMINISTRATOR_MEMBER.telegramUserId,
+          authorName: 'Test Member',
           action: 'edited',
           field: 'mediaTypeId',
           oldValue: String(rows.mediaTypeId),
@@ -303,6 +308,7 @@ describe('receipt correction (PATCH /api/receipts/:id)', () => {
           receiptId: rows.receiptId,
           timestamp: expect.any(String),
           authorId: ADMINISTRATOR_MEMBER.telegramUserId,
+          authorName: 'Test Member',
           action: 'edited',
           field: 'projectId',
           oldValue: String(rows.projectId),

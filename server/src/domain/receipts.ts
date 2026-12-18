@@ -733,6 +733,39 @@ export function editReceipt(database: AppDatabase, command: EditReceiptCommand):
 }
 
 /**
+ * Reads the receipt row the viewer is allowed to see (decision #3): a
+ * missing row, or a deleted row read by a non-administrator, is
+ * "invisible" — null. This is the single place the soft-delete
+ * visibility rule lives: the card read (getReceiptById) and the extended
+ * detail read (getReceiptCardDetail) both go through it, so the two
+ * answers can never diverge about who sees what.
+ *
+ * @param database The database to query.
+ * @param receiptId The card id to read.
+ * @param viewer The authenticated member reading the card.
+ * @returns The stored row, or null when the card does not exist or is
+ *   hidden from the viewer.
+ */
+function findVisibleReceiptRow(
+  database: AppDatabase,
+  receiptId: number,
+  viewer: Member,
+): typeof receipts.$inferSelect | null {
+  const row = database
+    .select()
+    .from(receipts)
+    .where(eq(receipts.id, receiptId))
+    .get();
+  if (row === undefined) {
+    return null;
+  }
+  if (row.deletedAt !== null && !viewer.isAdmin) {
+    return null;
+  }
+  return row;
+}
+
+/**
  * Reads one receipt card by id (issue #24).
  *
  * Soft-delete visibility follows decision #3: a deleted card is invisible
@@ -749,18 +782,102 @@ export function getReceiptById(
   receiptId: number,
   viewer: Member,
 ): ReceiptCard | null {
-  const row = database
-    .select()
-    .from(receipts)
-    .where(eq(receipts.id, receiptId))
-    .get();
-  if (row === undefined) {
+  const row = findVisibleReceiptRow(database, receiptId, viewer);
+  return row === null ? null : toReceiptCard(row);
+}
+
+/**
+ * A receipt card as the detail endpoint exposes it (issue #50): the
+ * public card plus the two facts the admin card screen needs beyond the
+ * create/edit answers — the soft-delete stamp (the source of the
+ * «удалён» marker; participants only ever receive null because a deleted
+ * card stays invisible to them, decision #3) and the display names of
+ * the intake and handover authors (the «дата и автор поступления /
+ * отдачи» fields; the list endpoint's single authorName does not cover
+ * the card's two author facts).
+ */
+export interface ReceiptCardDetail extends ReceiptCard {
+  /** Soft-delete stamp (UTC, ISO 8601); null while the card is in the registry. */
+  deletedAt: string | null;
+  /**
+   * Display name of the intake author (the issue #71 format), or null
+   * for «свои носители» cards, which are born handed over with no intake
+   * author.
+   */
+  intakeAuthorName: string | null;
+  /** Display name of the handover author, or null while the card is «в наличии». */
+  handoverAuthorName: string | null;
+}
+
+/**
+ * Resolves one author id to its display name; a null author id stays
+ * null (the card simply has no author of that role).
+ *
+ * @param authorId The author id from the receipt row, or null.
+ * @param authorNameByUserId The batched display names of the read.
+ * @param receiptId The card the author belongs to (error message).
+ * @param authorRole 'intake' or 'handover' (error message).
+ * @returns The display name, or null for a null author id.
+ * @throws Plain Error when a non-null author id has no directory row —
+ *   unreachable while the data model holds (same stance as listReceipts).
+ */
+function authorNameForRole(
+  authorId: number | null,
+  authorNameByUserId: Map<number, string>,
+  receiptId: number,
+  authorRole: 'intake' | 'handover',
+): string | null {
+  if (authorId === null) {
     return null;
   }
-  if (row.deletedAt !== null && !viewer.isAdmin) {
+  const authorName = authorNameByUserId.get(authorId);
+  if (authorName === undefined) {
+    throw new Error(
+      `${authorRole} author ${authorId} of receipt ${receiptId} is missing from the users directory`,
+    );
+  }
+  return authorName;
+}
+
+/**
+ * Reads one receipt card with the issue #50 detail extension: the card
+ * plus its soft-delete stamp and the display names of its intake and
+ * handover authors, resolved in one batched lookup against the users
+ * directory (the shared buildAuthorNameByUserId machinery — the same
+ * names the card list and the change journal show).
+ *
+ * Visibility is NOT restated: the row comes from findVisibleReceiptRow,
+ * the single place the decision #3 rule lives, so a deleted card stays
+ * invisible to participants (the route answers those with 404) and the
+ * role enforcement cannot weaken here.
+ *
+ * @param database The database to query.
+ * @param receiptId The card id to read.
+ * @param viewer The authenticated member reading the card.
+ * @returns The extended card, or null when it does not exist or is hidden
+ *   from the viewer.
+ */
+export function getReceiptCardDetail(
+  database: AppDatabase,
+  receiptId: number,
+  viewer: Member,
+): ReceiptCardDetail | null {
+  const row = findVisibleReceiptRow(database, receiptId, viewer);
+  if (row === null) {
     return null;
   }
-  return toReceiptCard(row);
+  const authorNameByUserId = buildAuthorNameByUserId(
+    database,
+    [row.intakeAuthorId, row.handoverAuthorId].filter(
+      (authorId): authorId is number => authorId !== null,
+    ),
+  );
+  return {
+    ...toReceiptCard(row),
+    deletedAt: row.deletedAt,
+    intakeAuthorName: authorNameForRole(row.intakeAuthorId, authorNameByUserId, row.id, 'intake'),
+    handoverAuthorName: authorNameForRole(row.handoverAuthorId, authorNameByUserId, row.id, 'handover'),
+  };
 }
 
 /**
@@ -824,17 +941,58 @@ export interface ReceiptListItem extends ReceiptCard {
 }
 
 /**
- * Formats a users-directory row into the card's display author name
- * (issue #71): `firstName (@username)` when the user has a Telegram
- * username, plain `firstName` when it is null.
+ * Formats a users-directory row into the display author name (issue
+ * #71): `firstName (@username)` when the user has a Telegram username,
+ * plain `firstName` when it is null.
+ *
+ * Shared with the change journal (issue #53, domain/change-log.ts) so
+ * the card list and the journal label authors identically.
  *
  * @param directoryUser The users-directory row of the author.
- * @returns The display name the card list exposes.
+ * @returns The display name the card list and the journal expose.
  */
-function formatAuthorName(directoryUser: { firstName: string; username: string | null }): string {
+export function formatAuthorName(directoryUser: { firstName: string; username: string | null }): string {
   return directoryUser.username === null
     ? directoryUser.firstName
     : `${directoryUser.firstName} (@${directoryUser.username})`;
+}
+
+/**
+ * Resolves the display author names of a set of author ids in one
+ * batched lookup against the users directory (issues #53/#71) — the
+ * shared machinery every author-name read builds on: the card list
+ * (listReceipts below), the change journal (domain/change-log.ts), and
+ * the card detail read (getReceiptCardDetail). All three answers label
+ * authors identically through formatAuthorName.
+ *
+ * @param database The database to query.
+ * @param authorIds The author ids referenced by the rows; duplicates are
+ *   collapsed into one directory lookup.
+ * @returns A map from author id to display name (`firstName (@username)`
+ *   or plain `firstName`). An id with no users-directory row is absent
+ *   from the map; the caller decides how to treat the gap (the reads so
+ *   far treat it as an unreachable data-model breach).
+ */
+export function buildAuthorNameByUserId(database: AppDatabase, authorIds: number[]): Map<number, string> {
+  const uniqueAuthorIds = [...new Set(authorIds)];
+  if (uniqueAuthorIds.length === 0) {
+    return new Map();
+  }
+  const directoryUsers = database
+    .select({
+      telegramUserId: users.telegramUserId,
+      firstName: users.firstName,
+      username: users.username,
+    })
+    .from(users)
+    .where(inArray(users.telegramUserId, uniqueAuthorIds))
+    .all();
+  return new Map(
+    directoryUsers.map((directoryUser) => [
+      directoryUser.telegramUserId,
+      formatAuthorName(directoryUser),
+    ]),
+  );
 }
 
 /**
@@ -899,21 +1057,7 @@ export function listReceipts(
         .filter((authorId): authorId is number => authorId !== null),
     ),
   ];
-  const directoryUsers =
-    authorIds.length === 0
-      ? []
-      : database
-          .select({
-            telegramUserId: users.telegramUserId,
-            firstName: users.firstName,
-            username: users.username,
-          })
-          .from(users)
-          .where(inArray(users.telegramUserId, authorIds))
-          .all();
-  const authorNameByUserId = new Map(
-    directoryUsers.map((directoryUser) => [directoryUser.telegramUserId, formatAuthorName(directoryUser)]),
-  );
+  const authorNameByUserId = buildAuthorNameByUserId(database, authorIds);
 
   return rows.map((row) => {
     const authorId = row.intakeAuthorId ?? row.handoverAuthorId;

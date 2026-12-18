@@ -21,6 +21,7 @@ import {
   SegmentedControlItem,
 } from '@astryxdesign/core/SegmentedControl';
 import { TextInput } from '@astryxdesign/core/TextInput';
+import { ADMIN_SECTION_ROOT_PATH } from '../admin/admin-nav.js';
 import type { ApiClient } from '../api/api-client.js';
 import { fetchMainScreenData, type MainScreenData } from '../api/main-screen-data.js';
 import { formatMatchedNamings } from '../format/matched-namings.js';
@@ -111,16 +112,22 @@ interface EmptyStateCopy {
 export interface MainScreenProps {
   /** The session API client (initData header attached); created once by the auth gate. */
   apiClient: ApiClient;
+  /**
+   * Whether the member is an administrator (glossary: «Администратор»,
+   * issue #48). Gates the admin entry button in the header — hiding
+   * only, the API is the real guard for the admin section.
+   */
+  isAdmin: boolean;
 }
 
 /**
  * The main screen: the project list with the stock summary and segment.
  *
- * @param props The session API client.
+ * @param props The session API client and the member role.
  * @returns The framed main screen fed by GET /api/projects and
  *   GET /api/receipts.
  */
-export function MainScreen({ apiClient }: MainScreenProps) {
+export function MainScreen({ apiClient, isAdmin }: MainScreenProps) {
   const navigate = useNavigate();
   const [segment, setSegment] = useState<SegmentValue>(IN_STOCK_SEGMENT);
   const [searchText, setSearchText] = useState('');
@@ -299,6 +306,18 @@ export function MainScreen({ apiClient }: MainScreenProps) {
                 value={HANDED_OVER_SEGMENT}
               />
             </SegmentedControl>
+            {/* The admin entry (issue #48, spec #20): shown only to
+                administrators, it opens the CRM section under /admin.
+                Hiding only, never protection — the API enforces the
+                role server-side on every admin endpoint. */}
+            {isAdmin ? (
+              <Button
+                label="CRM"
+                variant="secondary"
+                size="sm"
+                onClick={() => navigate(ADMIN_SECTION_ROOT_PATH)}
+              />
+            ) : null}
           </HStack>
         </LayoutHeader>
       }

@@ -8,11 +8,12 @@ import {
   createOwnMediaReceipt,
   editReceipt,
   getInStockCounter,
-  getReceiptById,
+  getReceiptCardDetail,
   handOverReceipt,
   listReceipts,
   type InStockCounter,
   type ReceiptCard,
+  type ReceiptCardDetail,
   type ReceiptListItem,
 } from '../domain/receipts.js';
 import { todayInMoscow } from '../domain/dates.js';
@@ -316,7 +317,13 @@ function createCardWithPhotoRollback(
  * intake author, or the handover author for «свои носители» cards.
  *
  * GET /api/receipts/:id reads one card back. Soft-deleted cards are hidden
- * from participants and shown to administrators (decision #3).
+ * from participants and shown to administrators (decision #3). The answer
+ * carries the issue #50 detail extension (domain/receipts.ts
+ * ReceiptCardDetail): the soft-delete stamp — the «удалён» marker source
+ * of the admin card screen, always null for participants because deleted
+ * cards stay invisible to them — and the display names of the intake and
+ * handover authors, resolved from the users directory in one batched
+ * lookup.
  *
  * PATCH /api/receipts/:id is the administrator card correction (issue
  * #28): any field of the card, including the business dates, provided as
@@ -392,7 +399,12 @@ export function registerReceiptRoutes(
   app.get('/api/receipts/:id', { preHandler: requireMember }, async (request, reply) => {
     const { id } = receiptIdParamsSchema.parse(request.params);
     const viewer = requireAuthenticatedMember(request);
-    const card = getReceiptById(database, id, viewer);
+    // The issue #50 detail read: the card plus its soft-delete stamp and
+    // the display names of the intake and handover authors — the facts
+    // the admin card screen renders. Visibility is unchanged (decision
+    // #3): participants only ever receive the card for live cards, a
+    // deleted card stays a 404 for them.
+    const card: ReceiptCardDetail | null = getReceiptCardDetail(database, id, viewer);
     if (card === null) {
       // Missing or hidden from this viewer (deleted, non-admin) — the same
       // answer either way, so existence is not leaked (decision #3).

@@ -2,7 +2,7 @@ import { desc, eq } from 'drizzle-orm';
 import type { Member } from '../auth/member.js';
 import type { AppDatabase } from '../db/client.js';
 import { changeLog, type ChangeLogAction } from '../db/schema.js';
-import { getReceiptById } from './receipts.js';
+import { buildAuthorNameByUserId, getReceiptById } from './receipts.js';
 
 /**
  * Change-log reads (issue #27, glossary: «журнал изменений»).
@@ -21,6 +21,11 @@ import { getReceiptById } from './receipts.js';
  * same "does not exist" answer as the card read, so existence is not
  * leaked. The global journal (GET /api/change-log) is administrator-only;
  * that guard lives on the route, not here.
+ *
+ * Both reads resolve every entry's author display name in one batched
+ * lookup against the users directory (issue #53), so the journal screen
+ * and the card history show the «автор» without a second round trip —
+ * the same formatAuthorName pattern the card list uses (issue #71).
  */
 
 /** One change-log entry as the API exposes it (issue #27). */
@@ -33,6 +38,14 @@ export interface ChangeLogEntry {
   timestamp: string;
   /** Telegram user id of the member the action is attributed to. */
   authorId: number;
+  /**
+   * Display name of the author, resolved from the users directory in one
+   * batched lookup per read (issue #53, the issue #71 format):
+   * `firstName (@username)` when the user has a Telegram username, plain
+   * `firstName` when it is null. The journal screen shows this as the
+   * «автор» column without a second round trip.
+   */
+  authorName: string;
   /** One of: created, handed_over, edited, deleted, restored, photo_replaced. */
   action: ChangeLogAction;
   /** Field name for 'edited' (e.g. 'quantity', 'intakeDate'); null otherwise. */
@@ -59,18 +72,31 @@ function isChangeLogAction(value: string): value is ChangeLogAction {
  * Maps a stored change-log row onto the public entry shape.
  *
  * @param row The change-log row selected from the database.
+ * @param authorNameByUserId The batched display names resolved for the
+ *   read's authors (buildAuthorNameByUserId).
  * @returns The entry body.
- * @throws If the row carries an action the schema CHECK should have excluded.
+ * @throws If the row carries an action the schema CHECK should have
+ *   excluded, or the author has no users-directory row.
  */
-function toChangeLogEntry(row: typeof changeLog.$inferSelect): ChangeLogEntry {
+function toChangeLogEntry(
+  row: typeof changeLog.$inferSelect,
+  authorNameByUserId: Map<number, string>,
+): ChangeLogEntry {
   if (!isChangeLogAction(row.action)) {
     throw new Error(`Change-log row ${row.id} carries an unknown action "${row.action}"`);
+  }
+  const authorName = authorNameByUserId.get(row.authorId);
+  if (authorName === undefined) {
+    throw new Error(
+      `Author ${row.authorId} of change-log entry ${row.id} is missing from the users directory`,
+    );
   }
   return {
     id: row.id,
     receiptId: row.receiptId,
     timestamp: row.timestamp,
     authorId: row.authorId,
+    authorName,
     action: row.action,
     field: row.field,
     oldValue: row.oldValue,
@@ -85,10 +111,11 @@ function toChangeLogEntry(row: typeof changeLog.$inferSelect): ChangeLogEntry {
  * @param receiptId The card whose history to read.
  * @param viewer The authenticated member reading the history.
  * @returns The card's entries, newest first (timestamp, row id as
- *   tie-break for actions that share a millisecond); null when the card
- *   does not exist or is hidden from the viewer (deleted and the viewer is
- *   not an administrator) — the route answers those with the same 404 as
- *   the card read, so existence is not leaked (decision #3).
+ *   tie-break for actions that share a millisecond), each carrying its
+ *   author's display name (issue #53); null when the card does not exist
+ *   or is hidden from the viewer (deleted and the viewer is not an
+ *   administrator) — the route answers those with the same 404 as the
+ *   card read, so existence is not leaked (decision #3).
  */
 export function getReceiptChangeHistory(
   database: AppDatabase,
@@ -101,13 +128,17 @@ export function getReceiptChangeHistory(
   if (card === null) {
     return null;
   }
-  return database
+  const rows = database
     .select()
     .from(changeLog)
     .where(eq(changeLog.receiptId, receiptId))
     .orderBy(desc(changeLog.timestamp), desc(changeLog.id))
-    .all()
-    .map(toChangeLogEntry);
+    .all();
+  const authorNameByUserId = buildAuthorNameByUserId(
+    database,
+    rows.map((row) => row.authorId),
+  );
+  return rows.map((row) => toChangeLogEntry(row, authorNameByUserId));
 }
 
 /**
@@ -120,13 +151,19 @@ export function getReceiptChangeHistory(
  *
  * @param database The database to query.
  * @returns Every change-log entry, newest first (timestamp, row id as
- *   tie-break). The full list; pagination is not provided at this scale.
+ *   tie-break), each carrying its author's display name resolved in one
+ *   batched lookup (issue #53). The full list; pagination is not provided
+ *   at this scale.
  */
 export function getChangeJournal(database: AppDatabase): ChangeLogEntry[] {
-  return database
+  const rows = database
     .select()
     .from(changeLog)
     .orderBy(desc(changeLog.timestamp), desc(changeLog.id))
-    .all()
-    .map(toChangeLogEntry);
+    .all();
+  const authorNameByUserId = buildAuthorNameByUserId(
+    database,
+    rows.map((row) => row.authorId),
+  );
+  return rows.map((row) => toChangeLogEntry(row, authorNameByUserId));
 }
