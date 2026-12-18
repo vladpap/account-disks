@@ -1,0 +1,16 @@
+# Local demo Caddyfile (ticket #58): a workstation has no real domain,
+# so Caddy uses its internal CA on localhost instead of Let's Encrypt.
+# The reverse-proxy target is identical to the production Caddyfile.
+#
+#   http  -> http://localhost:8080/health   (plain proxy check)
+#   https -> https://localhost:8443/health  (TLS check; curl -k trusts
+#             the ephemeral internal CA)
+
+http://localhost:8080 {
+	reverse_proxy app:3000
+}
+
+https://localhost:8443 {
+	tls internal
+	reverse_proxy app:3000
+}

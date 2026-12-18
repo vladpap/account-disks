@@ -1,0 +1,13 @@
+# Production reverse proxy (ticket #58, ADR 0001).
+#
+# APP_DOMAIN is substituted from the container environment: compose
+# passes it from the deployment .env (mode 600 on the host). The DNS
+# record for the domain must already point at this VPS, or Caddy's
+# automatic HTTPS fails on the first start.
+#
+# A bare-hostname site serves the domain on 443 with a Let's Encrypt
+# certificate obtained automatically, and redirects HTTP (80) to HTTPS.
+# The app container is reachable only inside the compose network.
+{$APP_DOMAIN} {
+	reverse_proxy app:3000
+}

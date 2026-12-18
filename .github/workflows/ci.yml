@@ -1,0 +1,286 @@
+# One GitHub Actions workflow for the project (spec #21, decision #13).
+#
+# Three trigger paths share this file:
+#
+# - pull_request -> main: the verify job runs typecheck, lint, and tests
+#   (ticket #60). The ruleset protecting main requires `verify` as a
+#   status check, so the job id must stay `verify`.
+# - push -> main: verify, then build-and-push (image -> GHCR with the
+#   sha-<short-sha> + latest tags, then GHCR retention: keep the 5
+#   newest image versions), then deploy (SSH to the VPS; docker compose
+#   pull + up -d with the new IMAGE_TAG). Drizzle migrations are applied
+#   by the server itself at container startup, before the new version
+#   begins serving — there is no separate migration step (decision #13:
+#   migrations run forward only; a database rollback goes through a
+#   backup restore, ticket #63).
+# - workflow_dispatch (input: image_tag): deploy an existing GHCR tag —
+#   the rollback path (story 4). It skips verify and build on purpose:
+#   the tag was verified and pushed by an earlier main run, and a
+#   rollback must not wait for a fresh test cycle.
+#
+# Secrets contract (full table in docs/deployment.md): DEPLOY_SSH_KEY,
+# DEPLOY_HOST, DEPLOY_USER, optional DEPLOY_SSH_PORT. GITHUB_TOKEN is
+# built in; the build job additionally requests packages: write for the
+# GHCR push and the retention deletions. The deployment .env on the VPS
+# is manual (ticket #58) and is never touched by this workflow.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: >-
+          Image tag to deploy (rollback). Must already exist in GHCR,
+          for example sha-1a2b3c4 from an earlier push to main.
+        required: true
+        type: string
+
+# Serialize runs per ref: on pull requests a superseded run is cancelled
+# to save runner minutes; pushes to main queue instead, so two deploys
+# never interleave and the VPS always ends on the newest main commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # The image convention pinned by ticket #58: docker-compose.yml reads
+  # the same name with ${IMAGE_TAG}.
+  IMAGE_BASE: ghcr.io/vladpap/account-disks/app
+
+jobs:
+  verify:
+    name: verify
+    # A rollback deploys an already-verified tag; re-running the checks
+    # would only delay the rollback (docs/deployment.md, Rollback).
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      # pnpm version comes from the root packageManager field (pnpm@12.18.0),
+      # so the workflow never drifts from the lockfile's toolchain.
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          cache: true
+
+      # Node 22 is pinned by .nvmrc and root engines (>=22 <23); the runner
+      # image must not use its default older Node.
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck all workspaces
+        run: pnpm -r typecheck
+
+      - name: Lint all workspaces
+        run: pnpm lint
+
+      - name: Test all workspaces
+        run: pnpm -r test
+
+  build-and-push:
+    name: build-and-push
+    needs: verify
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # GHCR image push and the retention step's version deletions.
+      packages: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # The built-in GITHUB_TOKEN authenticates against GHCR; no extra
+      # registry secret is needed for the repository's own package.
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Tag scheme (decision #13): one immutable sha-<short-sha> tag per
+      # push plus the moving latest tag, both on one image build.
+      # sha-<short-sha> is the rollback target; latest is the default
+      # fallback in docker-compose.yml and a human-friendly pointer at
+      # the newest version. This step is the ONE place the sha-<7>
+      # formula lives: the deploy job consumes the tag through the
+      # image_tag job output instead of recomputing it.
+      - name: Compute the image tag
+        id: compute_image_tag
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          IMAGE_TAG="sha-${SHORT_SHA}"
+          echo "IMAGE_TAG=$IMAGE_TAG" >> "$GITHUB_ENV"
+          echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          # Single platform: the VPS is x86_64 Ubuntu (decision #13). A
+          # multi-arch build would only add minutes and registry storage.
+          platforms: linux/amd64
+          tags: |
+            ${{ env.IMAGE_BASE }}:${{ env.IMAGE_TAG }}
+            ${{ env.IMAGE_BASE }}:latest
+          # GitHub Actions cache: rebuilds reuse unchanged layers (the
+          # dependency install is the expensive part).
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          # Single-platform push: provenance attestations add nothing
+          # here and would only complicate the registry contents.
+          provenance: false
+
+      # GHCR retention (decision #13): keep the 5 newest image versions,
+      # delete everything older. Runs after the push so the new version
+      # exists and is always among the kept ones. The script is
+      # idempotent and also runnable by hand (ops/deploy/ghcr-retention.sh).
+      - name: Prune old GHCR image versions (keep the 5 newest)
+        env:
+          GHCR_OWNER: vladpap
+          GHCR_PACKAGE: account-disks/app
+          GHCR_KEEP: "5"
+        run: ops/deploy/ghcr-retention.sh
+
+  deploy:
+    name: deploy
+    needs: [verify, build-and-push]
+    # One job serves both deploy paths with one IMAGE_TAG:
+    # - push -> main: runs only when verify and build-and-push both
+    #   succeeded, with the tag of the commit just built;
+    # - workflow_dispatch: verify and build are skipped there, and the
+    #   rollback must run, so the always()/!failure()/!cancelled()
+    #   opening lets it through with the typed tag;
+    # - pull_request: never — the two success checks below evaluate to
+    #   'skipped', not 'success'.
+    if: >-
+      always() && !failure() && !cancelled() &&
+      (github.event_name == 'workflow_dispatch' ||
+      (needs.verify.result == 'success' && needs.build-and-push.result == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      # Optional; the script defaults to port 22 (docs/deployment.md).
+      DEPLOY_SSH_PORT: ${{ secrets.DEPLOY_SSH_PORT }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      # Resolve IMAGE_TAG for this run: on push the tag of the commit
+      # just built — the sha-<7> formula is computed exactly ONCE, in
+      # build-and-push's "Compute the image tag" step, and arrives here
+      # through the image_tag job output; on workflow_dispatch the tag
+      # from the Run workflow form (rollback). The validation below is
+      # the mirror of the canonical image-tag rule in ops/deploy/
+      # deploy.sh — keep both in sync (docs/deployment.md, «Image tag
+      # rule»).
+      - name: Resolve and validate the image tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_IMAGE_TAG: ${{ inputs.image_tag }}
+          BUILT_IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
+        run: |
+          set -euo pipefail
+          # Canonical rule (mirror of ops/deploy/deploy.sh): the tag must
+          # start with an alphanumeric character, contain only the
+          # Docker-tag-safe charset [a-z0-9._-] (lowercase, as GHCR
+          # requires), and be at most MAX_IMAGE_TAG_LENGTH characters.
+          MAX_IMAGE_TAG_LENGTH=128
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            IMAGE_TAG="$INPUT_IMAGE_TAG"
+          else
+            IMAGE_TAG="$BUILT_IMAGE_TAG"
+          fi
+          if [ -z "$IMAGE_TAG" ]; then
+            echo "Image tag is empty." >&2
+            exit 1
+          fi
+          if [ "${#IMAGE_TAG}" -gt "$MAX_IMAGE_TAG_LENGTH" ]; then
+            echo "Image tag is longer than $MAX_IMAGE_TAG_LENGTH characters: '$IMAGE_TAG'" >&2
+            exit 1
+          fi
+          case "$IMAGE_TAG" in
+            [a-z0-9]*)
+              ;;
+            *)
+              echo "Image tag must start with a letter or digit: '$IMAGE_TAG'" >&2
+              exit 1
+              ;;
+          esac
+          case "$IMAGE_TAG" in
+            *[!a-z0-9._-]*)
+              echo "Image tag contains invalid characters: '$IMAGE_TAG'" >&2
+              exit 1
+              ;;
+          esac
+          echo "IMAGE_TAG=$IMAGE_TAG" >> "$GITHUB_ENV"
+          echo "Deploying image tag: $IMAGE_TAG"
+
+      # Plain ssh/scp with the key from Secrets, no third-party SSH
+      # action: the key handling and the remote command stay visible in
+      # this file (docs/deployment.md justifies the choice).
+      - name: Set up the deploy SSH key
+        run: |
+          set -euo pipefail
+          # Fail fast with the exact missing secret name instead of an
+          # obscure ssh error deep in the deploy.
+          for secret_name in DEPLOY_SSH_KEY DEPLOY_HOST DEPLOY_USER; do
+            if [ -z "${!secret_name}" ]; then
+              echo "Missing GitHub secret: $secret_name (see docs/deployment.md, CD secrets contract)" >&2
+              exit 1
+            fi
+          done
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/deploy_key"
+          chmod 600 "$HOME/.ssh/deploy_key"
+          # Trust-on-first-use host keys: the runner is ephemeral, so
+          # the host key is fetched fresh each run (docs/deployment.md
+          # records the tradeoff).
+          ssh-keyscan -p "${DEPLOY_SSH_PORT:-22}" -H "$DEPLOY_HOST" >> "$HOME/.ssh/known_hosts" 2>/dev/null
+          chmod 600 "$HOME/.ssh/known_hosts"
+
+      # The VPS runs the deploy script from the very commit being
+      # deployed: copying it fresh each run keeps the VPS in sync with
+      # the repository instead of drifting.
+      - name: Copy the deploy script to the VPS
+        run: |
+          set -euo pipefail
+          scp -P "${DEPLOY_SSH_PORT:-22}" -i "$HOME/.ssh/deploy_key" \
+            ops/deploy/deploy.sh \
+            "$DEPLOY_USER@$DEPLOY_HOST:account-disks-deploy.sh"
+
+      # The same script a human runs by hand on the VPS
+      # (docs/deployment.md): pull the tag, up -d, wait for /healthz.
+      # IMAGE_TAG passed validation above, so its characters cannot
+      # break out of the remote command.
+      - name: Deploy over SSH
+        run: |
+          set -euo pipefail
+          ssh -p "${DEPLOY_SSH_PORT:-22}" -i "$HOME/.ssh/deploy_key" \
+            "$DEPLOY_USER@$DEPLOY_HOST" \
+            "IMAGE_TAG='${IMAGE_TAG}' bash \$HOME/account-disks-deploy.sh"

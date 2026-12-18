@@ -1,0 +1,31 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+
+# pnpm content-addressable store used inside the project when hardlinks
+# across volumes are unavailable; a build artifact, never source.
+.pnpm-store/
+
+# SQLite database files (WAL mode produces -wal and -shm companions).
+# The *.db patterns above cover the files at any depth, so the database
+# directory itself is anchored to the repo root: an unanchored `data/`
+# also matched source directories named data (web/src/data/), which
+# silently hid new modules from git (issue #45).
+*.db
+*.db-shm
+*.db-wal
+/data/
+# Test-contour data directory (ticket #66): running
+# docker-compose.test.yml from the repo root without --project-directory
+# would create ./data-test/ next to ./data/ (docs/test-contour.md).
+/data-test/
+
+# Environment files. The .env.example template is the documented
+# contract (ticket #58) and must stay committed.
+.env
+.env.*
+!.env.example
+
+# OS and editor noise
+.DS_Store
