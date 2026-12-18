@@ -1,0 +1,51 @@
+# Heartbeat monitor configuration (ticket #65, docs/heartbeat.md).
+#
+# Copy this file to heartbeat.conf NEXT TO the check script on the VPS
+# (or point HEARTBEAT_CONFIG_FILE at it), fill in the real values, and
+# restrict it to the owner only:
+#
+#   cp heartbeat.conf.example heartbeat.conf
+#   chmod 600 heartbeat.conf
+#
+# HEARTBEAT_PING_URL is a SECRET: it is the key of the alert channel —
+# anyone who holds it can silently complete the dead-man's ping and
+# hide a failure from the admin. Store it exactly like the deployment
+# .env (mode 600, never commit it; the .gitignore in this directory
+# keeps heartbeat.conf out of git).
+#
+# Format: KEY=value, one per line, no quotes, no spaces around "=".
+# Whole lines starting with "#" are comments. Environment variables
+# win over this file; values in this file win over the script's
+# built-in defaults (shown commented below).
+
+# REQUIRED — the ping URL of the external heartbeat service. The
+# service emails the admin's TECHNICAL mailbox (not the accounting
+# group) when the ping stops arriving. healthchecks.io format:
+# https://hc-ping.com/<your-check-uuid> — create the check and set the
+# notification email first (docs/heartbeat.md, manual setup checklist).
+HEARTBEAT_PING_URL=
+
+# REQUIRED — /healthz through Caddy (the reverse proxy in front of the
+# app). Production: https://<APP_DOMAIN>/healthz (docs/deployment.md).
+# Local demo: http://localhost:8080/healthz
+HEARTBEAT_HEALTHZ_URL=
+
+# App container name: <compose project>-<service>-<index>. The
+# production deployment directory /opt/account-disks gives the project
+# name "account-disks", so the default below matches the production
+# stack. Check the real name with `docker compose ps` and override if
+# your project name differs.
+#HEARTBEAT_CONTAINER_NAME=account-disks-app-1
+
+# Filesystem to watch for disk usage. The data bind mount
+# (/opt/account-disks/data) lives on the root filesystem in the
+# production layout, so the default is fine; point it at the data
+# directory to watch whichever filesystem actually holds the data.
+#HEARTBEAT_DISK_PATH=/
+
+# Disk usage threshold in percent. The check fails when usage reaches
+# this value (story 14: disk overflow above 90% is a failure signal).
+#HEARTBEAT_DISK_USAGE_THRESHOLD_PERCENT=90
+
+# Curl timeout in seconds for /healthz and for the heartbeat ping.
+#HEARTBEAT_HTTP_TIMEOUT_SECONDS=10
