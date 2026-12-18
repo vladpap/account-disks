@@ -24,9 +24,15 @@ const TEST_BOT_TOKEN = '7777777777:ATestTimeoutTokenDoNotUseInProd0000';
 const TEST_GROUP_CHAT_ID = '-1001234567890';
 
 /**
- * A fetch that never resolves by itself and rejects with AbortError when
- * its abort signal fires, mirroring how a real hung fetch behaves under
- * AbortSignal.timeout.
+ * A fetch that never resolves by itself and rejects when its abort signal
+ * fires, mirroring how a real hung fetch behaves under AbortSignal.timeout.
+ *
+ * The rejection is a TimeoutError DOMException: AbortSignal.timeout — the
+ * mechanism the bounded fetch uses (issue #69) — aborts with that exact
+ * shape, so the fake matches what a real undici fetch rejects with when the
+ * request bound ends a hung request. Rejecting with a plain AbortError here
+ * would be mock drift: the real dependency never raises it on the timeout
+ * path, and the test would guard a shape production never produces.
  *
  * @returns A fetch implementation that only settles through the abort.
  */
@@ -34,7 +40,7 @@ function createHangingFetch(): typeof fetch {
   return (_input, init) =>
     new Promise((_resolve, reject) => {
       init?.signal?.addEventListener('abort', () => {
-        reject(new DOMException('This operation was aborted', 'AbortError'));
+        reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
       });
     });
 }

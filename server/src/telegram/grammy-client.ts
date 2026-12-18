@@ -209,7 +209,7 @@ function toTelegramClientError(error: unknown): TelegramClientError {
       : error instanceof Error
         ? error.cause
         : undefined;
-  if (isAbortError(error) || isAbortError(underlyingFailure)) {
+  if (isCancellationError(error) || isCancellationError(underlyingFailure)) {
     return new TelegramClientError('Telegram API request timed out', { cause: error });
   }
   if (error instanceof GrammyHttpError) {
@@ -219,12 +219,21 @@ function toTelegramClientError(error: unknown): TelegramClientError {
 }
 
 /**
- * Tests a value for the DOM abort shape used by fetch cancellation
+ * Tests whether a caught fetch failure represents a cancelled request
  * (issue #69).
  *
+ * The bounded fetch aborts via AbortSignal.timeout, which rejects with a
+ * TimeoutError DOMException; a manual AbortController.abort() rejects with
+ * an AbortError. Both are the DOM shapes of "the request was cut short
+ * before it completed", so both classify as a timeout — the call did not
+ * fail with a Telegram API error, the request bound ended it.
+ *
  * @param value The caught value to classify.
- * @returns True when the value is an Error named AbortError.
+ * @returns True when the value is an Error named AbortError or TimeoutError.
  */
-function isAbortError(value: unknown): boolean {
-  return value instanceof Error && value.name === 'AbortError';
+function isCancellationError(value: unknown): boolean {
+  return (
+    value instanceof Error &&
+    (value.name === 'AbortError' || value.name === 'TimeoutError')
+  );
 }
