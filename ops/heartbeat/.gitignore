@@ -1,0 +1,5 @@
+# The heartbeat config file holds HEARTBEAT_PING_URL, which is a
+# secret (the key of the alert channel): it lives on the VPS with mode
+# 600 and is never committed (docs/heartbeat.md). The template with
+# placeholders stays committed as heartbeat.conf.example.
+heartbeat.conf
