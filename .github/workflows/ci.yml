@@ -162,6 +162,11 @@ jobs:
           GHCR_OWNER: vladpap
           GHCR_PACKAGE: account-disks/app
           GHCR_KEEP: "5"
+          # The retention script needs a token with packages:write to list
+          # and delete versions; GITHUB_TOKEN is not in the step environment
+          # automatically, so it is mapped explicitly here (the job already
+          # grants packages: write).
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ops/deploy/ghcr-retention.sh
 
   deploy:
