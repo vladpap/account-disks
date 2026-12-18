@@ -19,6 +19,7 @@ scratch (the code lives in GitHub and is never backed up):
 | Photos of receipts | `data/photos/` | `photos/` (recursive) |
 | Backup marker | `data/last-backup.txt` | `last-backup.txt` (as-is) |
 | Secrets and config | `/opt/account-disks/.env` (mode 600) | `env` |
+| Restore baseline (ticket #64) | computed at backup time | `manifest.json` — per-table record counts + photo figures, see below |
 
 The data directory layout is pinned by [deployment.md](deployment.md)
 (`DATABASE_PATH=/data/disks.db`, `PHOTO_STORAGE_DIR=/data/photos` in
@@ -46,6 +47,51 @@ remote base directory. Fixed width and zero-padded, so plain
 lexicographic order equals chronological order — retention counts and
 sorts them with that order. Retention only touches entries matching
 `^[0-9]{8}T[0-9]{6}Z$`; anything else on the remote is left alone.
+
+### Snapshot manifest (added by ticket #64)
+
+Every snapshot also contains a small `manifest.json`: the baseline the
+weekly restore-verification job ([docs/restore-check.md](restore-check.md),
+ticket #64, story 19 «сверка числа записей») compares the restored
+data against. It is computed at backup time from the very content that
+ships — the per-table row counts come from the consistent database
+copy (the same `sqlite3` copy used for `.backup`), and the photo
+figures from the photos tree — so the baseline can never drift from
+the snapshot.
+
+```json
+{
+  "generatedAt": "2026-12-18T03:00:00.000Z",
+  "snapshotName": "20261218T030000Z",
+  "recordCounts": {
+    "change_log": 7,
+    "media_types": 4,
+    "outbox": 5,
+    "projects": 3,
+    "receipts": 7,
+    "users": 2
+  },
+  "photos": {
+    "fileCount": 11,
+    "totalBytes": 5376
+  }
+}
+```
+
+Contract (pinned so the restore check can parse it with plain `sed`):
+
+- one key per line; `recordCounts` lists EVERY non-system table of the
+  snapshot database (tables named `sqlite_*` are excluded), each with
+  its row count at snapshot time;
+- `photos.fileCount` / `photos.totalBytes` describe the snapshot's
+  `photos/` tree (zero when the tree was absent at backup time);
+- `snapshotName` equals the snapshot directory name — the restore
+  check rejects a manifest that names a different snapshot.
+
+Snapshots created before ticket #64 carry NO manifest. The restore
+check handles them with an honest degraded mode (integrity + non-empty
+core tables, logged as degraded) — see docs/restore-check.md. The
+manifest adds no dependency to the backup job and no new secret.
 
 ## How the transfer works
 
@@ -178,10 +224,12 @@ VPS timezone (`timedatectl`) when installing.
 
 Failure visibility: a failed run leaves the CRM marker untouched (the
 screen keeps the last good date) and the exit code plus the `ERROR:`
-line land in `/var/log/account-disks-backup.log`. The external
-heartbeat monitor does not watch backups by design (ticket #63 scope);
-if automatic alerting on backup failure is wanted, that is a new
-ticket.
+line land in `/var/log/account-disks-backup.log`. The heartbeat
+monitor itself does not watch backups; since ticket #64 the weekly
+restore verification covers the missed-backup case from the other
+side: a backup that did not run leaves the latest snapshot stale, and
+the restore check fails and alerts the technical channel (see
+[docs/restore-check.md](restore-check.md)).
 
 ## Configuration contract
 

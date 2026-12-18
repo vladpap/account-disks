@@ -1,0 +1,84 @@
+# Configuration for the weekly restore-verification job (ticket #64,
+# spec #21, decision #14). Runs on the SPARE server, not the VPS.
+#
+# On the spare server, copy this file next to restore-check.sh, fill
+# in the real values, and restrict it to the owner only — it contains
+# the SFTP password and the heartbeat ping URL, both secrets:
+#
+#   cp ops/restore-check/restore-check.conf.example ops/restore-check/restore-check.conf
+#   chmod 600 ops/restore-check/restore-check.conf
+#
+# Precedence: variables already exported in the environment win over
+# this file; the file wins over the script's built-in defaults.
+# restore-check.sh reads this file from RESTORE_CHECK_CONFIG_FILE, or
+# from restore-check.conf next to itself by default. Full
+# documentation: docs/restore-check.md.
+
+# ---------------------------------------------------------------------------
+# Required — the firm's file server (SFTP, login + password)
+# ---------------------------------------------------------------------------
+
+# Hostname or IP of the firm's file server (the same machine the backup
+# job writes to; decision #14).
+RESTORE_CHECK_SFTP_HOST=
+
+# SFTP port (default: 22).
+#RESTORE_CHECK_SFTP_PORT=22
+
+# SFTP account on the file server. It may be a READ-ONLY account: the
+# restore check never writes to the remote. The same account as the
+# backup job also works.
+RESTORE_CHECK_SFTP_USER=
+
+# Password for that account. NEVER commit the filled file, never log
+# it. The script passes it to sshpass through the SSHPASS environment
+# variable, never on the command line.
+RESTORE_CHECK_SFTP_PASSWORD=
+
+# ---------------------------------------------------------------------------
+# Required — remote storage and the dead-man ping
+# ---------------------------------------------------------------------------
+
+# Directory on the remote that holds the snapshots (the same
+# BACKUP_REMOTE_DIR the backup job writes into).
+RESTORE_CHECK_REMOTE_DIR=
+
+# Ping URL of the SECOND dead-man check on the external heartbeat
+# service (a separate check from the production heartbeat, ticket
+# #65 — same healthchecks.io model, same technical email channel).
+# **Secret**: it is the key of the alert channel. Create the check
+# with a weekly schedule and a grace time of ~2 hours (the check runs
+# once a week), put the admin's TECHNICAL mailbox as the notification
+# recipient, and store the URL here. Never commit it.
+RESTORE_CHECK_PING_URL=
+
+# ---------------------------------------------------------------------------
+# Optional — defaults shown
+# ---------------------------------------------------------------------------
+
+# Photo sampling: at most this many files are opened per subdirectory
+# (all of them when a subdirectory holds fewer). Named constant in
+# restore-check.sh.
+#RESTORE_CHECK_PHOTO_SAMPLE_LIMIT=5
+
+# A snapshot older than this many hours fails the run: the weekly
+# backup must have run. The backup cron is Sunday 03:00 and the
+# restore check Sunday 05:00, so the newest snapshot is normally hours
+# old; 120 (5 days) catches a missed weekly run (~168h old) while
+# tolerating a paused maintenance week.
+#RESTORE_CHECK_MAX_SNAPSHOT_AGE_HOURS=120
+
+# Curl timeout (seconds) for the dead-man ping.
+#RESTORE_CHECK_HTTP_TIMEOUT_SECONDS=10
+
+# Known-hosts file for the SFTP connection. When unset, the default
+# ~/.ssh/known_hosts of the user running the job is used. The script
+# connects with StrictHostKeyChecking=accept-new (trust on first use).
+#RESTORE_CHECK_KNOWN_HOSTS_FILE=
+
+# Lock file that excludes overlapping restore-check runs.
+#RESTORE_CHECK_LOCK_FILE=/tmp/account-disks-restore-check.lock
+
+# Path of this configuration file, when it is not restore-check.conf
+# next to restore-check.sh.
+#RESTORE_CHECK_CONFIG_FILE=
