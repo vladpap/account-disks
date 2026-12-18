@@ -6,6 +6,7 @@ import { buildApp } from '../../src/app.js';
 import type { Member } from '../../src/auth/member.js';
 import type { MemberResolver } from '../../src/auth/middleware.js';
 import { openDatabase, type AppDatabase, type OpenedDatabase } from '../../src/db/client.js';
+import type { DatabaseHealthCheck } from '../../src/routes/healthz.js';
 import { users } from '../../src/db/schema.js';
 import { createAppLogger } from '../../src/logging/logger.js';
 import { systemClock, type Clock } from '../../src/telegram/clock.js';
@@ -98,6 +99,14 @@ export interface TestHarnessOptions {
    * directory holding an index.html and asset fixtures.
    */
   spaDirectory?: string;
+  /**
+   * Database reachability probe substituted into the /healthz liveness
+   * route (ticket #59). Defaults to undefined, which makes the
+   * application build its real `SELECT 1` probe from the harness
+   * database; tests pass a failing check to exercise the 503 contract
+   * without breaking the database the rest of the application uses.
+   */
+  databaseHealthCheck?: DatabaseHealthCheck;
 }
 
 /**
@@ -242,6 +251,7 @@ export function createTestHarness(options: TestHarnessOptions = {}): TestHarness
     logger,
     senderWait,
     spaDirectory: options.spaDirectory,
+    databaseHealthCheck: options.databaseHealthCheck,
   });
 
   return {
