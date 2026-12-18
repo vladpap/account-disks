@@ -236,5 +236,7 @@ agents, are run by the owner personally on this contour:
   spec #20 (admin web CRM).
 
 The system-level acceptance checklist (the whole product end to end)
-is ticket #67 and is NOT built here. Go-live criterion (decision #15):
+is [acceptance-infrastructure-contour.md](acceptance-infrastructure-contour.md)
+(ticket #67), and the transition-to-production runbook is
+[go-live.md](go-live.md). Go-live criterion (decision #15):
 acceptance passed → the production instance is deployed empty.
