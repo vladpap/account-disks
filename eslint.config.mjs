@@ -16,6 +16,11 @@ export default tseslint.config(
       '**/node_modules/',
       '**/dist/',
       '**/coverage/',
+      // Sibling git worktrees holding other ticket branches (spec 21 uses
+      // .worktrees/ for parallel ticket work). They are separate checkouts
+      // with their own configs; linting them from the root config reports
+      // errors that belong to branches not yet merged here.
+      '.worktrees/',
     ],
   },
   js.configs.recommended,
