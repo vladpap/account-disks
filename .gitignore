@@ -16,6 +16,10 @@ coverage/
 *.db-shm
 *.db-wal
 /data/
+# Test-contour data directory (ticket #66): running
+# docker-compose.test.yml from the repo root without --project-directory
+# would create ./data-test/ next to ./data/ (docs/test-contour.md).
+/data-test/
 
 # Environment files. The .env.example template is the documented
 # contract (ticket #58) and must stay committed.
