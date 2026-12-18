@@ -1,0 +1,78 @@
+# Production stack for the media tracking system (ticket #58, ADR 0001):
+# one app container (API + SPA + Telegram outbox sender in a single
+# process) behind Caddy with automatic HTTPS. All state lives outside
+# the image: the ./data bind mount (SQLite file, photo tree, backup
+# marker) and the host .env (mode 600). Deployment layout and the
+# one-time VPS setup: docs/deployment.md.
+#
+# Compose reads .env from this directory twice: for ${...}
+# interpolation below, and (via env_file) for the app container.
+
+services:
+  app:
+    # The CD pipeline (ticket #61) publishes tagged images to GHCR and
+    # sets IMAGE_TAG per deploy; in a plain checkout `docker compose up
+    # --build` builds the same Dockerfile locally.
+    image: ghcr.io/vladpap/account-disks/app:${IMAGE_TAG:-latest}
+    build:
+      context: .
+    env_file:
+      - .env
+    environment:
+      # Explicit absolute paths on purpose: the application defaults are
+      # working-directory-relative (data/disks.db, data/photos) and the
+      # container workdir is /app, not the data mount. Production must
+      # not rely on the defaults (ticket #58).
+      PORT: "3000"
+      DATABASE_PATH: /data/disks.db
+      PHOTO_STORAGE_DIR: /data/photos
+      SPA_DIR: /app/web/dist
+    volumes:
+      # The deployment directory is /opt/account-disks on the VPS, so
+      # this resolves to the /opt/account-disks/data bind mount: the
+      # SQLite file (plus -wal/-shm companions), the photos/ tree, and
+      # last-backup.txt all live there and survive image rebuilds.
+      # The directory must be owned by uid 1000 (docs/deployment.md).
+      - ./data:/data
+    restart: unless-stopped
+    logging:
+      # The app already logs JSON lines to stdout via pino; rotation
+      # keeps the disk bounded (decision #16: max-size 10m, max-file 5).
+      # Read them with `docker compose logs` (docs/deployment.md).
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      # The Caddyfile substitutes {$APP_DOMAIN} from this environment.
+      # Fail fast here when .env omits it, instead of starting a
+      # nameless site.
+      APP_DOMAIN: ${APP_DOMAIN:?APP_DOMAIN must be set in .env (the Caddy TLS domain)}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Caddy's own certificate and config state (named volumes);
+      # application data never lives here.
+      - caddy_data:/data
+      - caddy_config:/config
+    ports:
+      # 80: Let's Encrypt HTTP-01 challenges and the redirect to HTTPS.
+      # 443: the site itself. The app is deliberately NOT published —
+      # Caddy is the only entry point.
+      - "80:80"
+      - "443:443"
+    restart: unless-stopped
+    depends_on:
+      - app
+    logging:
+      # Same rotation as the app: access logs must not fill the disk.
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  caddy_data:
+  caddy_config:
