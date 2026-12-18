@@ -96,6 +96,12 @@ jobs:
     name: build-and-push
     needs: verify
     if: github.event_name == 'push'
+    # The deploy job consumes this tag through needs.build-and-push.outputs
+    # (the "Resolve and validate the image tag" step). A job-level output
+    # declaration is required for that expression to carry the value at
+    # all — without it the tag arrives empty and the deploy fails on push.
+    outputs:
+      image_tag: ${{ steps.compute_image_tag.outputs.image_tag }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
