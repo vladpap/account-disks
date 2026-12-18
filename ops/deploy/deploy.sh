@@ -50,11 +50,19 @@ APP_SERVICE_NAME="app"
 HEALTHZ_PATH="/healthz"
 APP_INTERNAL_PORT="3000"
 APP_LOG_TAIL_LINES="50"
+# Canonical image-tag length limit (Docker tag limit; GHCR enforces the
+# same). The deploy job in .github/workflows/ci.yml mirrors this rule —
+# keep the two in sync (docs/deployment.md, «Image tag rule»).
+MAX_IMAGE_TAG_LENGTH=128
 
+# Prints one log line to stdout.
+# Arguments: the message.
 log() {
   printf 'deploy: %s\n' "$*"
 }
 
+# Aborts the run with an error line on stderr and exit code 1.
+# Arguments: the message describing what failed.
 fail() {
   printf 'deploy: ERROR: %s\n' "$*" >&2
   exit 1
@@ -65,24 +73,21 @@ fail() {
 command -v docker >/dev/null 2>&1 || fail "docker is not installed"
 docker compose version >/dev/null 2>&1 || fail "docker compose is not available"
 
-# The tag comes from the first argument or IMAGE_TAG and is validated
-# against the Docker tag character set (lowercase only, as GHCR
-# requires), so a bad value fails here with a clear message instead of
-# inside docker pull.
+# Canonical image-tag rule (the single definition; mirrored by the deploy
+# job in .github/workflows/ci.yml and documented in docs/deployment.md):
+# the tag must start with an alphanumeric character, contain only the
+# Docker-tag-safe charset [a-z0-9._-] (lowercase, as GHCR requires), and
+# be at most MAX_IMAGE_TAG_LENGTH (128) characters long. The tags the
+# pipeline itself produces — sha-<7 lowercase hex> and "latest" — pass.
 IMAGE_TAG="${1:-${IMAGE_TAG:-}}"
 if [ -z "$IMAGE_TAG" ]; then
   fail "no image tag given: pass it as the first argument or set IMAGE_TAG"
 fi
-case "$IMAGE_TAG" in
-  *[!a-zA-Z0-9._-]* | .*)
-    fail "invalid image tag '$IMAGE_TAG' (allowed: a-z 0-9 . _ -, must not start with a dot)"
-    ;;
-  [A-Z]*)
-    fail "invalid image tag '$IMAGE_TAG' (GHCR tags must be lowercase)"
-    ;;
-esac
-if [ "${#IMAGE_TAG}" -gt 128 ]; then
-  fail "invalid image tag '$IMAGE_TAG' (longer than 128 characters)"
+if [[ ! "$IMAGE_TAG" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
+  fail "invalid image tag '$IMAGE_TAG' (canonical rule: must start with a letter or digit, then only a-z 0-9 . _ -)"
+fi
+if [ "${#IMAGE_TAG}" -gt "$MAX_IMAGE_TAG_LENGTH" ]; then
+  fail "invalid image tag '$IMAGE_TAG' (longer than $MAX_IMAGE_TAG_LENGTH characters)"
 fi
 
 [ -d "$DEPLOY_DIRECTORY" ] || fail "deployment directory not found: $DEPLOY_DIRECTORY"

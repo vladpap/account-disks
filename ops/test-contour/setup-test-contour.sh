@@ -260,6 +260,10 @@ DEPLOYMENT_DIR="/opt/account-disks-test"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 TELEGRAM_API="https://api.telegram.org"
+# Timeout in seconds for the single Telegram API call below; a hung
+# request must not hold the wizard open (same pattern as the sibling
+# ops scripts, which name every HTTP timeout).
+TELEGRAM_API_TIMEOUT_SECONDS=15
 CONTAINER_DATA_UID=1000
 
 banner "Тестовый контур: ручная подготовка перед приёмкой"
@@ -325,7 +329,7 @@ stage "id тест-группы"
 say "Отправьте в тестовую группу любое сообщение (например, «проверка»)."
 say "Мастер запросит Telegram API и сам найдёт id группы (отрицательное число)."
 note "Бот — администратор группы, поэтому получает все сообщения группы."
-updates_json="$(curl -fsS --max-time 15 "$TELEGRAM_API/bot${TELEGRAM_BOT_TOKEN}/getUpdates" 2>/dev/null || true)"
+updates_json="$(curl -fsS --max-time "$TELEGRAM_API_TIMEOUT_SECONDS" "$TELEGRAM_API/bot${TELEGRAM_BOT_TOKEN}/getUpdates" 2>/dev/null || true)"
 group_chat_id="$(printf '%s' "$updates_json" \
   | grep -oE '"chat":\{"id":-?[0-9]+' | grep -oE -- '-?[0-9]+$' \
   | grep -E '^-' | head -n 1 || true)"

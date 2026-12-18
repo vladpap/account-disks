@@ -31,6 +31,9 @@ class PingLoggingRequestHandler(BaseHTTPRequestHandler):
     """Answers 200 to every GET and logs the request, like a ping receiver."""
 
     def do_GET(self):
+        """Log the ping as one line (timestamp, method, path, client), then
+        answer 200 with body "ok" — the minimal response a dead-man's ping
+        service is expected to accept."""
         timestamp = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
         print(
             f"{timestamp} {self.command} {self.path} from {self.client_address[0]}",

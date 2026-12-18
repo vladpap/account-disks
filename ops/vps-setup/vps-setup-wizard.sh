@@ -194,6 +194,17 @@ REPOSITORY_URL_DEFAULT="https://github.com/vladpap/account-disks.git"
 # Files the deployment directory needs (docs/deployment.md).
 DEPLOYMENT_FILES=("docker-compose.yml" "Caddyfile" ".env.example")
 
+# Timeout in seconds for the two external network requests the server
+# check makes (public-IP lookup, reachability probe): a hung request
+# must not hold the interactive wizard open.
+EXTERNAL_REQUEST_TIMEOUT_SECONDS=10
+
+# Minimum recommended resources for the documented 2–4 GB VPS guidance
+# (spec #21, card #8): below these the wizard warns but continues, since
+# a smaller server may still run the stack with less headroom.
+MIN_RECOMMENDED_FREE_DISK_GB=5
+MIN_RECOMMENDED_MEMORY_MB=1800
+
 STAGE_TITLES=(
   "Проверка сервера и подготовленности"
   "Пользователь развёртывания"
@@ -290,14 +301,14 @@ prompt_until_valid_public() {
 detect_public_ipv4() {
   local address="" endpoint=""
   for endpoint in "https://api.ipify.org" "https://ifconfig.me/ip"; do
-    if address=$(curl -fsS --max-time 10 "$endpoint" 2>/dev/null) \
+    if address=$(curl -fsS --max-time "$EXTERNAL_REQUEST_TIMEOUT_SECONDS" "$endpoint" 2>/dev/null) \
       && [[ "$address" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
       printf '%s' "$address"
       return 0
     fi
   done
   address=$(ip -4 route get 1.1.1.1 2>/dev/null \
-    | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')
+    | awk '{for (field_index = 1; field_index < NF; field_index++) if ($field_index == "src") print $(field_index + 1)}')
   if [[ -n "$address" ]]; then
     printf '%s' "$address"
     return 0
@@ -343,8 +354,8 @@ stage_server_check() {
   # Free disk: the Docker images plus one year of logs need headroom.
   local free_disk_gb=""
   free_disk_gb=$(df -BG --output=avail / 2>/dev/null | tail -n1 | tr -dc '0-9' || true)
-  if [[ -n "$free_disk_gb" ]] && (( free_disk_gb < 5 )); then
-    warn "свободно всего ~${free_disk_gb} ГБ на /. Рекомендуется минимум 5 ГБ."
+  if [[ -n "$free_disk_gb" ]] && (( free_disk_gb < MIN_RECOMMENDED_FREE_DISK_GB )); then
+    warn "свободно всего ~${free_disk_gb} ГБ на /. Рекомендуется минимум ${MIN_RECOMMENDED_FREE_DISK_GB} ГБ."
   else
     say "Свободного места на диске достаточно (~${free_disk_gb:-?} ГБ)."
   fi
@@ -352,14 +363,14 @@ stage_server_check() {
   # Memory: the product targets a 2-4 GB VPS (spec #21, card #8).
   local memory_mb=""
   memory_mb=$(awk '/MemTotal/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null || true)
-  if [[ -n "$memory_mb" ]] && (( memory_mb < 1800 )); then
+  if [[ -n "$memory_mb" ]] && (( memory_mb < MIN_RECOMMENDED_MEMORY_MB )); then
     warn "оперативной памяти ~${memory_mb} МБ — меньше рекомендованных 2 ГБ. Продолжаю."
   else
     say "Оперативной памяти достаточно (~${memory_mb:-?} МБ)."
   fi
 
   # Network: needed later for Docker install, DNS, and Let's Encrypt.
-  if curl -fsS --max-time 10 https://ubuntu.com >/dev/null 2>&1; then
+  if curl -fsS --max-time "$EXTERNAL_REQUEST_TIMEOUT_SECONDS" https://ubuntu.com >/dev/null 2>&1; then
     say "Сеть работает (внешний HTTPS-запрос успешен)."
   else
     warn "внешняя сеть не проверяется — установка Docker и DNS могут не сработать."

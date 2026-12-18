@@ -47,10 +47,14 @@ GHCR_API_BASE="${GHCR_API_BASE:-https://api.github.com}"
 DRY_RUN="${DRY_RUN:-0}"
 PAGE_SIZE=100
 
+# Prints one log line to stdout.
+# Arguments: the message.
 log() {
   printf 'ghcr-retention: %s\n' "$*"
 }
 
+# Aborts the run with an error line on stderr and exit code 1.
+# Arguments: the message describing what failed.
 fail() {
   printf 'ghcr-retention: ERROR: %s\n' "$*" >&2
   exit 1
