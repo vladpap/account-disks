@@ -158,6 +158,14 @@ CONFIG_VARIABLES=(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+#
+# The log/fail helpers, the SFTP option builder, the run_sftp_session
+# wrapper, and the snapshot-name awk parse below are intentionally
+# near-identical to ops/backup/backup.sh: both scripts are documented as
+# ONE self-contained file copied to their own machine (this one to the
+# spare server), so the duplication is an accepted trade-off — see the
+# full rationale comment in backup.sh's Helpers section. If the snapshot
+# contract changes, update both scripts together (docs/backup.md).
 
 # Prints one timestamped log line to stdout. Cron captures stdout and
 # stderr into the restore-check log (docs/restore-check.md).
@@ -358,6 +366,13 @@ for config_variable in "${CONFIG_VARIABLES[@]}"; do
 done
 
 if [ -f "$RESTORE_CHECK_CONFIG_FILE" ]; then
+  # Why `source` and not a line parser: restore-check.sh is a one-shot
+  # cron job whose config file is an operator-owned, 600-mode local file
+  # holding plain RESTORE_CHECK_* assignments, and the script must stay
+  # ONE self-contained file copied to the spare server. The heartbeat
+  # check runs every 5 minutes unattended and deliberately parses instead
+  # of sourcing (see ops/heartbeat/heartbeat-check.sh) — the two
+  # mechanisms differ on purpose.
   # shellcheck source=/dev/null
   source "$RESTORE_CHECK_CONFIG_FILE"
   for config_variable in "${CONFIG_VARIABLES[@]}"; do
@@ -760,7 +775,11 @@ fi
 # a SEPARATE check with its own ping URL): the service emails the same
 # technical channel when this weekly ping stops arriving. A failed run
 # above deliberately skips the ping so the alert fires. The ping URL is
-# a secret and is never logged.
+# a secret and is never logged. The ~15 curl-and-check lines below are
+# deliberately near-identical to send_heartbeat_ping in
+# ops/heartbeat/heartbeat-check.sh — the two scripts are deployed to
+# separate machines as self-contained single files, so the small
+# duplication is an accepted trade-off (docs/restore-check.md).
 PING_HTTP_CODE="$(curl --silent \
   --max-time "$RESTORE_CHECK_HTTP_TIMEOUT_SECONDS" \
   --output /dev/null \

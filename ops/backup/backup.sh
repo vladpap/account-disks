@@ -116,6 +116,17 @@ CONFIG_VARIABLES=(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+#
+# The log/fail helpers, the SFTP option builder, the run_sftp_session
+# wrapper, and the snapshot-name awk parse below are intentionally
+# near-identical to ops/restore-check/restore-check.sh. Both scripts
+# run on separate machines (this one on the VPS, restore-check on a
+# spare server) and each is documented as ONE self-contained file to
+# copy, so a shared library would turn a 1-file copy into a 2-file copy
+# on two machines. The duplication is an accepted trade-off; the shared
+# contract constants (snapshot naming, manifest layout, marker format)
+# are the drift risk to watch — if the snapshot format changes, update
+# both scripts together (docs/backup.md is the documented contract).
 
 # Prints one timestamped log line to stdout. Cron captures stdout and
 # stderr into the backup log (docs/backup.md).
@@ -358,6 +369,13 @@ for config_variable in "${CONFIG_VARIABLES[@]}"; do
 done
 
 if [ -f "$BACKUP_CONFIG_FILE" ]; then
+  # Why `source` and not a line parser: backup.sh is a one-shot cron job
+  # whose config file is an operator-owned, 600-mode local file holding
+  # plain BACKUP_* assignments (ops/backup/backup.env.example), and the
+  # script must stay ONE self-contained file copied to the VPS. The
+  # heartbeat check runs every 5 minutes unattended and deliberately
+  # parses instead of sourcing (see ops/heartbeat/heartbeat-check.sh) —
+  # the two mechanisms differ on purpose (docs/backup.md).
   # shellcheck source=/dev/null
   source "$BACKUP_CONFIG_FILE"
   for config_variable in "${CONFIG_VARIABLES[@]}"; do
@@ -514,15 +532,15 @@ if [ "$SNAPSHOT_COUNT" -gt "$BACKUP_RETENTION_COUNT" ]; then
   # The timestamp naming makes this lexicographic order chronological.
   snapshot_names | sort | head -n "$((SNAPSHOT_COUNT - BACKUP_RETENTION_COUNT))" \
     > "$STAGING_DIR/obsolete-snapshots.txt"
-  local_obsolete_count=0
+  deleted_snapshot_count=0
   while read -r obsolete_snapshot; do
     [ -n "$obsolete_snapshot" ] || continue
     log "retention: deleting old snapshot $obsolete_snapshot"
     delete_remote_directory_tree "$BACKUP_REMOTE_DIR/$obsolete_snapshot" \
       || fail "retention cleanup failed for $obsolete_snapshot; marker file NOT updated"
-    local_obsolete_count=$((local_obsolete_count + 1))
+    deleted_snapshot_count=$((deleted_snapshot_count + 1))
   done < "$STAGING_DIR/obsolete-snapshots.txt"
-  log "retention applied: kept $BACKUP_RETENTION_COUNT newest snapshots, deleted $local_obsolete_count"
+  log "retention applied: kept $BACKUP_RETENTION_COUNT newest snapshots, deleted $deleted_snapshot_count"
 else
   log "retention: $SNAPSHOT_COUNT snapshots on the remote, limit $BACKUP_RETENTION_COUNT — nothing to delete"
 fi
