@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
-import { ApiError } from '../api/api-client.js';
 // The photo-upload rules are the shared upload rules of
 // server/src/domain/photos.ts, hosted in the intake schema module
 // (documented there and re-exported by the own-media schema); the hook

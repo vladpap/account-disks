@@ -1,0 +1,54 @@
+# One GitHub Actions workflow for the project (spec #21, decision #13;
+# ticket #60 covers the PR side only).
+#
+# On every pull request targeting main it verifies all pnpm workspaces:
+# typecheck, lint, and tests. No secrets are needed (server tests run on a
+# temporary SQLite database with a fake Telegram client).
+#
+# Ticket #61 will extend this file for push-to-main (build image -> GHCR ->
+# SSH deploy). Keep the job id and step names stable: branch protection on
+# main requires the `verify` job as a status check, and #61's deploy jobs
+# will reference this workflow.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      # pnpm version comes from the root packageManager field (pnpm@12.18.0),
+      # so the workflow never drifts from the lockfile's toolchain.
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          cache: true
+
+      # Node 22 is pinned by .nvmrc and root engines (>=22 <23); the runner
+      # image must not use its default older Node.
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck all workspaces
+        run: pnpm -r typecheck
+
+      - name: Lint all workspaces
+        run: pnpm lint
+
+      - name: Test all workspaces
+        run: pnpm -r test
